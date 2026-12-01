@@ -1,0 +1,17 @@
+# AGENTS.md — security-kit
+
+**Read first.** The owner's rules for every project (mandatory checklists, synchronisation at the start and end of every session, standing rules) are in `AGENTS-master.md`, in the owner's private repository `agents-rules`, cloned at `~/agents-rules` on each of the owner's computers and loaded automatically by the global `~/.claude/CLAUDE.md`. Apply them before anything else. If they are not in your context, read `~/agents-rules/AGENTS-master.md` first; if you cannot, ask the owner before working. This file only holds what is specific to this project.
+
+## This project
+
+- **What it is**: the security checks shared by every repository of the owner: the reusable workflow `.github/workflows/scan.yml` (gitleaks, OSV-Scanner, Semgrep CE) and the local report script `security_report.py`. See `README.md`.
+- **Category**: Personnel; public repository (it must be public so that public repositories and the `Fiamc-ci` organisation can call the workflow): nothing private may be written in it, and no scan result of another project.
+- **Stack**: GitHub Actions YAML, Python 3 (standard library only) and the `gh` CLI.
+- **Test**: `python security_report.py --self-test`; on GitHub, `self-test.yml` runs on every push and must be green.
+- **Branches**: work and test on `stg`; `main` receives validated work, merged from `stg` on the owner's OK, then tagged (`vX.Y.Z`). A push deploys nothing, but every project calls the workflow by commit SHA: a change reaches a project only when its own caller is updated (Dependabot proposes it).
+- **Updating a tool**: new version + SHA-256 of the release asset (the GitHub API asset digest and the release checksums file must agree) or the Docker Hub image digest; never a moving tag. Record it in `docs/agent/RESOURCES.md`.
+- **Folder**: mini-PC `D:\My Project\Personnel\security-kit`; on another computer, `~/agents-rules/sync-all.cmd` clones it in the same place under that computer's root.
+- **Where we are**: `docs/agent/HANDOFF.md`.
+- **Rules learned on this project**:
+  - Never print or keep a secret: gitleaks runs with `--redact`, its raw JSON is deleted before the artifact is uploaded, and the Dependabot/secret scanning API value of a secret is never written.
+  - A public repository's report holds counts only (the location of a secret, or the list of open flaws of a live site, would help an attacker).
