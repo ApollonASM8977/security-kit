@@ -1,0 +1,251 @@
+# Reusable security scan, shared by every project of the owner (agents-rules, master section 3C).
+#   secrets in the whole git history (gitleaks), vulnerable dependencies (OSV-Scanner), code (Semgrep Community Edition).
+# Read-only, uses no secret and uploads no SARIF (code scanning is not free on private repositories), so it runs the
+# same way on public and private repositories. Each project calls it with a short .github/workflows/security.yml.
+# Public repositories: the run summary shows counts only, and the location of a secret is never written anywhere.
+name: Security scan
+
+on:
+  workflow_call:
+    inputs:
+      fail-on-secrets:
+        description: Fail the run when gitleaks finds a secret.
+        type: boolean
+        default: true
+      semgrep-config:
+        description: Semgrep rulesets, separated by spaces.
+        type: string
+        default: p/default
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # Pinned tools. To update: new version + the SHA-256 of the release asset (the API digest and the checksums file
+      # of the release must agree), and the Semgrep image digest from Docker Hub. Record it in docs/agent/RESOURCES.md.
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+      OSV_VERSION: 2.7.1
+      OSV_SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+      SEMGREP_VERSION: 1.187.0
+      SEMGREP_IMAGE: semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062
+      SEMGREP_CONFIG: ${{ inputs.semgrep-config }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # gitleaks reads the whole history
+          persist-credentials: false
+
+      - name: Install gitleaks and OSV-Scanner (pinned versions, SHA-256 checked)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/out"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gitleaks.tgz" | sha256sum -c -
+          tar -xzf gitleaks.tgz -C bin gitleaks
+          curl -fsSL --retry 3 -o bin/osv-scanner "https://github.com/google/osv-scanner/releases/download/v${OSV_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SHA256}  bin/osv-scanner" | sha256sum -c -
+          chmod +x bin/gitleaks bin/osv-scanner
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Secrets in the whole history (gitleaks, values redacted)
+        id: gitleaks
+        continue-on-error: true
+        run: gitleaks git --redact --no-banner --exit-code 0 --report-format json --report-path "$RUNNER_TEMP/out/gitleaks.json" .
+
+      - name: Vulnerable dependencies (OSV-Scanner)
+        id: osv
+        continue-on-error: true
+        run: |
+          set +e
+          osv-scanner scan source --recursive --format json --output-file "$RUNNER_TEMP/out/osv.json" .
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          # 0 = nothing found, 1 = vulnerabilities found, 128 = no dependency file: all three are a finished scan.
+          [ "$code" -le 1 ] || [ "$code" -eq 128 ]
+
+      - name: Code (Semgrep Community Edition, no metrics sent)
+        id: semgrep
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          args=()
+          for c in $SEMGREP_CONFIG; do args+=(--config "$c"); done
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$PWD:/src:ro" -v "$RUNNER_TEMP/out:/out" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --metrics=off "${args[@]}" --json --output /out/semgrep.json --quiet
+
+      - name: Is this repository private?
+        id: visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        # Unknown counts as public: the safe side.
+        run: echo "private=$(gh api "repos/$REPO" --jq .private 2>/dev/null || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Write the report
+        id: report
+        if: always()
+        env:
+          PRIVATE: ${{ steps.visibility.outputs.private }}
+          GITLEAKS_OUTCOME: ${{ steps.gitleaks.outcome }}
+          OSV_OUTCOME: ${{ steps.osv.outcome }}
+          OSV_CODE: ${{ steps.osv.outputs.code }}
+          SEMGREP_OUTCOME: ${{ steps.semgrep.outcome }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, pathlib
+
+          env = os.environ
+          out = pathlib.Path(env["RUNNER_TEMP"]) / "out"
+          private = env.get("PRIVATE") == "true"
+          ws = env["GITHUB_WORKSPACE"]
+
+          def load(name):
+              p = out / name
+              try:
+                  return json.loads(p.read_text(encoding="utf-8")) if p.exists() and p.stat().st_size else None
+              except ValueError:
+                  return None
+
+          def cell(text, size=140):
+              return " ".join(str(text).split()).replace("|", "\\|")[:size]
+
+          def level(score):
+              try:
+                  x = float(score)
+              except (TypeError, ValueError):
+                  return "inconnue"
+              return "critique" if x >= 9 else "haute" if x >= 7 else "moyenne" if x >= 4 else "basse"
+
+          ok = {k: env.get(k + "_OUTCOME") == "success" for k in ("GITLEAKS", "OSV", "SEMGREP")}
+
+          leaks = load("gitleaks.json") or []
+
+          deps = []
+          for res in (load("osv.json") or {}).get("results", []):
+              src = os.path.relpath(res.get("source", {}).get("path") or ws, ws).replace("\\", "/")
+              for p in res.get("packages", []):
+                  pkg = p.get("package", {})
+                  vulns = {v.get("id"): v for v in p.get("vulnerabilities", [])}
+                  groups = p.get("groups") or [{"ids": [i]} for i in vulns]
+                  for g in groups:
+                      ids = g.get("ids") or []
+                      first = vulns.get(ids[0], {}) if ids else {}
+                      sev = level(g.get("max_severity"))
+                      if sev == "inconnue":  # GitHub advisories carry a word instead of a score
+                          word = str(first.get("database_specific", {}).get("severity", "")).upper()
+                          sev = {"CRITICAL": "critique", "HIGH": "haute", "MODERATE": "moyenne", "MEDIUM": "moyenne", "LOW": "basse"}.get(word, sev)
+                      fixed = sorted({e["fixed"] for i in ids for a in vulns.get(i, {}).get("affected", [])
+                                      if a.get("package", {}).get("name") == pkg.get("name")
+                                      for r in a.get("ranges", []) for e in r.get("events", []) if "fixed" in e})
+                      deps.append({"pkg": pkg.get("name"), "version": pkg.get("version"), "eco": pkg.get("ecosystem"), "file": src,
+                                   "ids": ids, "sev": sev, "fixed": fixed, "summary": first.get("summary") or ""})
+
+          sg = load("semgrep.json") or {}
+          code = [{"rule": r.get("check_id"), "file": r.get("path"), "line": r.get("start", {}).get("line"),
+                   "sev": str(r.get("extra", {}).get("severity", "")).lower(), "msg": r.get("extra", {}).get("message", "")}
+                  for r in sg.get("results", [])]
+
+          def by(items):
+              d = {}
+              for i in items:
+                  d[i["sev"]] = d.get(i["sev"], 0) + 1
+              return d
+
+          def spread(d):
+              return ", ".join(f"{k} {v}" for k, v in sorted(d.items(), key=lambda kv: -kv[1]))
+
+          now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+          counts = {
+              "repo": env["REPO"], "ref": env["REF"], "sha": env["SHA"], "event": env["EVENT"], "date": now, "private": private,
+              "tools": {"gitleaks": env.get("GITLEAKS_OUTCOME"), "osv-scanner": env.get("OSV_OUTCOME"), "semgrep": env.get("SEMGREP_OUTCOME")},
+              "versions": {"gitleaks": env["GITLEAKS_VERSION"], "osv-scanner": env["OSV_VERSION"], "semgrep": env["SEMGREP_VERSION"]},
+              "secrets": len(leaks) if ok["GITLEAKS"] else None,
+              "dependencies": {"total": len(deps), **by(deps)} if ok["OSV"] else None,
+              "dependency_files": env.get("OSV_CODE") != "128",
+              "code": {"total": len(code), **by(code)} if ok["SEMGREP"] else None,
+          }
+
+          def line(n, none, unit):
+              return "ERREUR (outil en échec, voir le journal)" if n is None else none if n == 0 else f"**{n}** {unit}"
+
+          dep_n = None if counts["dependencies"] is None else counts["dependencies"]["total"]
+          code_n = None if counts["code"] is None else counts["code"]["total"]
+          table = [
+              f"Dépôt `{env['REPO']}`, branche `{env['REF']}`, commit `{env['SHA'][:7]}`, le {now} ({env['EVENT']}).",
+              f"Outils : gitleaks {env['GITLEAKS_VERSION']}, OSV-Scanner {env['OSV_VERSION']}, Semgrep {env['SEMGREP_VERSION']} (règles {env['SEMGREP_CONFIG']}).",
+              "",
+              "| Contrôle | Résultat |",
+              "|---|---|",
+              f"| Secrets dans tout l'historique (gitleaks) | {line(counts['secrets'], 'aucun', 'secret(s)')} |",
+              f"| Dépendances vulnérables (OSV-Scanner) | {'aucun fichier de dépendances' if dep_n == 0 and not counts['dependency_files'] else line(dep_n, 'aucune', 'vulnérabilité(s)')}"
+              f"{' : ' + spread(by(deps)) if dep_n else ''} |",
+              f"| Code (Semgrep) | {line(code_n, 'aucun constat', 'constat(s)')}{' : ' + spread(by(code)) if code_n else ''} |",
+          ]
+
+          details = []
+          if leaks:
+              details += ["", "## Secrets"]
+              if private:
+                  details += ["", "| Règle | Fichier | Commit | Date |", "|---|---|---|---|"]
+                  details += [f"| {cell(l.get('RuleID'))} | `{cell(l.get('File'))}:{l.get('StartLine')}` | `{str(l.get('Commit'))[:7]}` | {str(l.get('Date'))[:10]} |" for l in leaks]
+              else:
+                  rules = sorted({str(l.get("RuleID")) for l in leaks})
+                  details += ["", f"Règles : {', '.join(rules)}. Dépôt public : l'emplacement n'est écrit nulle part ;"
+                              " lancer gitleaks sur une copie locale pour le trouver, puis révoquer le secret."]
+          if deps:
+              details += ["", "## Dépendances vulnérables", "", "| Paquet | Version | Fichier | Gravité | Corrigé en | Avis |", "|---|---|---|---|---|---|"]
+              details += [f"| {cell(d['pkg'])} ({cell(d['eco'])}) | {cell(d['version'])} | `{cell(d['file'])}` | {d['sev']} | {cell(', '.join(d['fixed']) or '-')} | {cell(', '.join(d['ids']))} : {cell(d['summary'], 90)} |"
+                          for d in sorted(deps, key=lambda d: ["critique", "haute", "moyenne", "basse", "inconnue"].index(d["sev"]))]
+          if code:
+              details += ["", "## Code", "", "| Gravité | Règle | Emplacement | Message |", "|---|---|---|---|"]
+              # Semgrep also has secret rules: in a public repository their location is hidden like gitleaks'.
+              details += [f"| {c['sev']} | {cell(c['rule'], 90)} | " + ("emplacement masqué (dépôt public) | - |" if not private and "secret" in str(c["rule"]).lower()
+                          else f"`{cell(c['file'])}:{c['line']}` | {cell(c['msg'])} |") for c in code]
+
+          title = ["# Rapport de sécurité automatique", ""]
+          (out / "report.md").write_text("\n".join(title + table + details) + "\n", encoding="utf-8")
+          (out / "counts.json").write_text(json.dumps(counts, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          summary = title + table + (details if private else ["", "Dépôt public : le détail des dépendances et du code est dans le fichier joint `security-report`."])
+          with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write("\n".join(summary) + "\n")
+          with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"secrets={counts['secrets'] if counts['secrets'] is not None else 'erreur'}\n")
+          PY
+          # The raw gitleaks report is never kept: the report above has what is needed.
+          rm -f "$RUNNER_TEMP/out/gitleaks.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: security-report
+          path: |
+            ${{ runner.temp }}/out/report.md
+            ${{ runner.temp }}/out/counts.json
+            ${{ runner.temp }}/out/osv.json
+            ${{ runner.temp }}/out/semgrep.json
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Fail when a tool failed or a secret was found
+        if: always()
+        env:
+          SECRETS: ${{ steps.report.outputs.secrets }}
+          FAIL_ON_SECRETS: ${{ inputs.fail-on-secrets }}
+          TOOLS: ${{ steps.gitleaks.outcome }} ${{ steps.osv.outcome }} ${{ steps.semgrep.outcome }}
+        run: |
+          for t in $TOOLS; do [ "$t" = success ] || { echo "::error::A scanner failed (gitleaks osv semgrep: $TOOLS)."; exit 1; }; done
+          if [ "$FAIL_ON_SECRETS" = true ] && [ "$SECRETS" != 0 ]; then
+            echo "::error::gitleaks found secret(s): $SECRETS. Revoke them, then remove them (see the report)."
+            exit 1
+          fi

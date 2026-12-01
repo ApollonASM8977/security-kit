@@ -1,0 +1,11 @@
+version: 2
+updates:
+  # Keeps the SHA-pinned actions of scan.yml and self-test.yml up to date (one grouped pull request a month, to stg).
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: stg
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
