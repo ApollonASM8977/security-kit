@@ -212,7 +212,8 @@ def main():
         info = collect(p)
         infos.append(info)
         folder = pathlib.Path(p["path"]).expanduser() if p["path"].startswith("~") else root / p["path"]
-        if folder.is_dir():
+        # Only a project that calls the shared scan gets a report file (security-kit itself is tested by its self-test).
+        if (folder / ".github/workflows/security.yml").is_file():
             write(report_path(folder), render_project(info, details=info["private"]))
     write(RULES / "SECURITY_OVERVIEW.md", render_overview(infos, total))
 
