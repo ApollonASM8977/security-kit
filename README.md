@@ -48,7 +48,7 @@ A real secret is revoked and rotated, never ignored. Only a finding proven harml
 
 ## Report in the project traces (`security_report.py`)
 
-`python security_report.py [--only name1,name2]` reads GitHub through the signed-in `gh` CLI (it changes nothing there) and writes `docs/agent/SECURITY_REPORT.md` in each project of `~/agents-rules/projects.json` (counts only for public repositories) and the private overview `~/agents-rules/SECURITY_OVERVIEW.md`. `python security_report.py --self-test` checks that a public report never holds details.
+`python security_report.py [--only name1,name2]` reads GitHub through the signed-in `gh` CLI (it changes nothing there) and writes `docs/agent/SECURITY_REPORT.md` in each project of `~/agents-rules/projects.json` (counts only for public repositories) and, on a full run (no `--only`), the private overview `~/agents-rules/SECURITY_OVERVIEW.md`. `python security_report.py --self-test` checks that a public report never holds details.
 
 ## Self-test
 

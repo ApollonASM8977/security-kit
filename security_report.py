@@ -215,7 +215,9 @@ def main():
         # Only a project that calls the shared scan gets a report file (security-kit itself is tested by its self-test).
         if (folder / ".github/workflows/security.yml").is_file():
             write(report_path(folder), render_project(info, details=info["private"]))
-    write(RULES / "SECURITY_OVERVIEW.md", render_overview(infos, total))
+    # The overview lists every project: a partial run (--only) must not overwrite it with a subset.
+    if not args.only:
+        write(RULES / "SECURITY_OVERVIEW.md", render_overview(infos, total))
 
 
 if __name__ == "__main__":
