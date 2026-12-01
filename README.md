@@ -10,6 +10,8 @@ The security checks shared by all of the owner's repositories: one reusable GitH
 | Vulnerable dependencies (npm, Composer, pip, pub, Cargo, Gradle…) | [OSV-Scanner](https://github.com/google/osv-scanner) (Apache-2.0) | 2.7.1, SHA-256 checked |
 | Code | [Semgrep Community Edition](https://github.com/semgrep/semgrep) (LGPL-2.1), rules `p/default`, `--metrics=off` | 1.187.0, image digest |
 
+Semgrep skips `test/` and `tests/` folders by default (its built-in ignore list).
+
 It writes a report (run summary + `security-report` artifact) and fails when a scanner fails or a secret is found. It uploads no SARIF, so it works the same on private repositories, where GitHub code scanning is not free. In a public repository the run summary shows counts only and the location of a secret is never written.
 
 ## Use it in a repository
@@ -40,4 +42,4 @@ Optional inputs: `fail-on-secrets` (default `true`), `semgrep-config` (default `
 
 ## Self-test
 
-`.github/workflows/self-test.yml` scans this repository, whose `test/fixture/` holds a fake secret, an old dependency and an unsafe call on purpose, and checks that all three are found and that the secret's location is not published.
+`.github/workflows/self-test.yml` scans this repository, whose `selftest-fixture/` holds a fake secret, an old dependency and an unsafe call on purpose, and checks that all three are found and that the secret's location is not published.

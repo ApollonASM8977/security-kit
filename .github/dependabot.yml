@@ -6,6 +6,8 @@ updates:
     target-branch: stg
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7 # a release younger than a week is not proposed (hijacked releases are usually caught by then)
     groups:
       actions:
         patterns: ["*"]

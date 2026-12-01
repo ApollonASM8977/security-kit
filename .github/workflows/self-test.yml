@@ -1,6 +1,6 @@
-# Proves that scan.yml still finds what it must: the fixtures in test/fixture hold one fake secret, one old dependency
-# with known vulnerabilities and one unsafe call. It also proves that a public repository's report never says where a
-# secret is.
+# Proves that scan.yml still finds what it must: the fixtures in selftest-fixture/ hold one fake secret, one old
+# dependency with known vulnerabilities and one unsafe call (not under test/: Semgrep skips test folders by default).
+# It also proves that a public repository's report never says where a secret is.
 name: Self-test
 
 on:
@@ -29,6 +29,8 @@ jobs:
         run: |
           set -euo pipefail
           cat report.md
-          jq -e '.secrets >= 1 and .dependencies.total >= 1 and .code.total >= 1' counts.json
           jq -e '[.tools[] | select(. != "success")] | length == 0' counts.json
+          jq -e '.secrets == 1' counts.json
+          jq -e '[.results[].packages[] | select(.package.name == "lodash")] | length == 1' osv.json
+          jq -e '[.results[] | select(.path == "selftest-fixture/app.py")] | length >= 1' semgrep.json
           if grep -q 'settings.py' report.md; then echo "::error::the location of a secret is written in a public report"; exit 1; fi
