@@ -34,7 +34,17 @@ jobs:
     uses: ApollonASM8977/security-kit/.github/workflows/scan.yml@<full commit SHA> # <tag>
 ```
 
-Optional inputs: `fail-on-secrets` (default `true`), `semgrep-config` (default `p/default`).
+Optional inputs: `fail-on-secrets` (default `true`), `semgrep-config` (default `p/default`), `semgrep-exclude-rules` (rule ids, separated by spaces).
+
+## False positives (prove it first, then write why)
+
+A real secret is revoked and rotated, never ignored. Only a finding proven harmless is silenced, in the project itself, with its reason:
+
+| Tool | How |
+|---|---|
+| gitleaks | the finding's fingerprint (`commit:file:rule:line`, from a local `gitleaks git --redact --report-path r.json`) on its own line in `.gitleaksignore` at the root, with a `#` comment line above it |
+| OSV-Scanner | `osv-scanner.toml` next to the dependency file: `[[IgnoredVulns]]` (one advisory) or `[[PackageOverrides]]` (one package), with `reason` and `effectiveUntil` |
+| Semgrep | `semgrep-exclude-rules` input in the caller, with a comment; or `# nosemgrep: <rule id>` on the line |
 
 ## Report in the project traces (`security_report.py`)
 

@@ -16,6 +16,10 @@ on:
         description: Semgrep rulesets, separated by spaces.
         type: string
         default: p/default
+      semgrep-exclude-rules:
+        description: Semgrep rule ids proven to be false positives in this project, separated by spaces (say why in the caller).
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -34,6 +38,7 @@ jobs:
       SEMGREP_VERSION: 1.187.0
       SEMGREP_IMAGE: semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062
       SEMGREP_CONFIG: ${{ inputs.semgrep-config }}
+      SEMGREP_EXCLUDE: ${{ inputs.semgrep-exclude-rules }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,6 +81,7 @@ jobs:
           set -euo pipefail
           args=()
           for c in $SEMGREP_CONFIG; do args+=(--config "$c"); done
+          for r in $SEMGREP_EXCLUDE; do args+=(--exclude-rule "$r"); done
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/out:/out" -w /src "$SEMGREP_IMAGE" \
             semgrep scan --metrics=off "${args[@]}" --json --output /out/semgrep.json --quiet
@@ -183,7 +189,8 @@ jobs:
           code_n = None if counts["code"] is None else counts["code"]["total"]
           table = [
               f"Dépôt `{env['REPO']}`, branche `{env['REF']}`, commit `{env['SHA'][:7]}`, le {now} ({env['EVENT']}).",
-              f"Outils : gitleaks {env['GITLEAKS_VERSION']}, OSV-Scanner {env['OSV_VERSION']}, Semgrep {env['SEMGREP_VERSION']} (règles {env['SEMGREP_CONFIG']}).",
+              f"Outils : gitleaks {env['GITLEAKS_VERSION']}, OSV-Scanner {env['OSV_VERSION']}, Semgrep {env['SEMGREP_VERSION']} (règles {env['SEMGREP_CONFIG']}"
+              + (f", sauf {env['SEMGREP_EXCLUDE'].strip()}" if env.get("SEMGREP_EXCLUDE", "").strip() else "") + ").",
               "",
               "| Contrôle | Résultat |",
               "|---|---|",
