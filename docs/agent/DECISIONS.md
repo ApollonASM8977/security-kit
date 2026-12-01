@@ -15,3 +15,8 @@
 
 ## D-004 — Fail only on secrets (and on a broken scanner) at first (2026-12-01, same OK)
 - **Why**: a secret is always urgent; vulnerable dependencies and code findings are reported without blocking until the first reports are cleaned up.
+
+## D-005 — `v1.0.0` on the commit the projects already use (2026-12-01, owner's OK "Kit v1.0.0 sur main")
+- **Decision**: `main` fast-forwarded to `stg`; annotated tag `v1.0.0` on `68a988d`, not on `main`'s head.
+- **Why**: every project pins `scan.yml@68a988d`, and `git diff 68a988d stg -- .github/` is empty: the workflow they run is exactly `v1.0.0`. Dependabot reads the version of a SHA pin from the tag on that commit, so it now sees them at `v1.0.0` and will propose later tags. Tagging `main`'s head instead would have meant 19 commits (and 19 scans) to change nothing.
+- **Rejected**: a GitHub Release page (not needed: Dependabot reads tags; can be added later).
