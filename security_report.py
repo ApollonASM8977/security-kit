@@ -137,8 +137,10 @@ def render_project(info, details):
         return "\n".join(lines) + "\n"
     scan = info["scan"] or {}
     if scan.get("report"):
-        body = scan["report"].split("\n")
-        lines += ["", "## Dernier scan commun", ""] + [("#" + l if l.startswith("#") else l) for l in body[1:]]
+        body = scan["report"].split("\n")[1:]  # without its title
+        while body and not body[0].strip():
+            body.pop(0)
+        lines += ["", "## Dernier scan commun", ""] + [("#" + l if l.startswith("#") else l) for l in body]
     for k, items in info["alerts"].items():
         if items:
             lines += ["", f"## {ALERT_NAMES[k]}", ""] + [f"- {i['severity']} : {i['detail']}" for i in items]
@@ -170,7 +172,7 @@ def report_path(project_dir):
 def write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8", newline="\n")  # UTF-8 without BOM (master rule 0C.8)
-    print(f"écrit : {path}")
+    print(f"written: {path}")
 
 
 def self_test():
@@ -206,7 +208,7 @@ def main():
             sys.exit(f"no project named {args.only} in projects.json")
     infos = []
     for p in projects:
-        print(f"lecture : {p['repo']}")
+        print(f"reading: {p['repo']}")
         info = collect(p)
         infos.append(info)
         folder = pathlib.Path(p["path"]).expanduser() if p["path"].startswith("~") else root / p["path"]
