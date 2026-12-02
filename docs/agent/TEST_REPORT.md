@@ -30,3 +30,12 @@ Not tested: the Monday schedule and Dependabot (they only run from a default bra
 | `self-test.yml` on GitHub | run 46853389320 on `1eeea86` | green: `kit.py` self-test and real scan on ubuntu-24.04, windows-2025 and macos-15 (tools downloaded and SHA-256 checked on each, no secret value printed); the workflow self-test still finds its 3 fixtures |
 
 Not tested yet: `kit.py` on the owner's own Mac (macOS is covered by CI); `flutter analyze` through the kit (Flutter is not installed on this PC); Lighthouse on a site behind a login.
+
+## 2026-12-02 — increment 2 (mobile checks in `scan.yml`, `web.yml`), v1.1.0
+
+| Test | How | Result |
+|---|---|---|
+| `scan.yml` mobile step | self-test run 46855908930: the `check` job reads `counts.json` and `mobile.json` | green: the app in `selftest-fixture/mobile/` is found (`mobile.app` true, more than 10 findings, `mobile.debug-signing` present); every tool step `success`; the fixture secret is still the only secret |
+| `web.yml` from a public repository | same run: `web.yml` on the owner's portfolio, with Lighthouse from the runner; the `web-check` job reads the artifact | green: the site was checked with no failed step and Lighthouse ran; the artifact holds `targets`, `counts` and `tools` only, no `findings` and no `web.md` |
+| `kit.py` pinned in both workflows | `git show <commit>:kit.py \| sha256sum` compared with the file served by raw.githubusercontent.com at that commit | equal (`1688a1d0…` at `1eeea86`, then `a687390a…` at `e80bc51`) |
+| `security_report.py` | `--self-test`, plus a scan line with and without the new `mobile` counts | OK: the mobile count is shown only when the scan found an app |

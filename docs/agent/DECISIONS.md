@@ -44,3 +44,11 @@
   - a web check sends anything other than GET or HEAD;
   - a report is written inside a repository by default.
 - **Review on**: 2027-01-02. **Observed result**: (to fill in)
+- **Increment 2 done** (owner's OK « oui », 2026-12-02, to the question « étape 2 … puis passe le kit sur main en version 1.1.0 »):
+  - `scan.yml` runs `kit.py mobile`;
+  - `web.yml` was added;
+  - the self-test covers both;
+  - `main` fast-forwarded to `stg` and tagged `v1.1.0`;
+  - the weekly check of the live sites runs from `agents-rules`;
+  - the three mobile projects now pin `v1.1.0` on their work branch;
+  - the other projects stay on `v1.0.0` (no change for them: the new step only reports on apps) until Dependabot or a later bump.
