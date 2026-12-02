@@ -19,3 +19,5 @@
   - A tool pinned in `kit.py` (`TOOLS`) and in `scan.yml` must have the same version: update both together.
   - `scan.yml` and `web.yml` fetch `kit.py` at `KIT_COMMIT` and check `KIT_SHA256`. After a change to `kit.py`, commit it first, then set both values in both workflows (`git show <commit>:kit.py | sha256sum`) in the next commit.
   - `web.yml` is called only from a private repository for the owner's sites (`agents-rules`, `sites.yml`); the kit's own self-test calls it on the owner's portfolio and proves that a public caller publishes counts only.
+  - A secret is never ignorable through `.security-kit.json` (only `web.js-secret.google`, a key restricted to its site). Keep that rule when the settings file changes.
+  - The owner's guide is in French (`docs/GUIDE-fr.md`): update it with every change a user can see.

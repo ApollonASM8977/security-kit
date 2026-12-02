@@ -52,3 +52,35 @@
   - the weekly check of the live sites runs from `agents-rules`;
   - the three mobile projects now pin `v1.1.0` on their work branch;
   - the other projects stay on `v1.0.0` (no change for them: the new step only reports on apps) until Dependabot or a later bump.
+
+## D-007 — kit 1.2.0: what the owner's checklists ask and the kit did not check (2026-12-02, owner's request: improve the tool even more, and a guide to use it)
+- **Council**: `rapide` (reversible: the work stays on `stg`, released only with the owner's OK), perspectives Contradicteur, Premier principe, Exécutant; then gate G6 (fresh cross-reviewer).
+- **Decision**: add what checklists 1 and 2 ask that a machine can see from outside:
+  - secrets in the JavaScript sent to browsers (checklist 2, point 1);
+  - a Checklist 1 table per site;
+  - privacy and legal links, consent tool, audience measurement, security.txt, image weight and format, public source maps;
+  - per-project settings with a required reason for each ignore;
+  - the comparison with the previous run;
+  - a guide in French (`docs/GUIDE-fr.md`).
+- **Contradicteur**: heuristics (privacy links, consent tools) are wrong on pages built by JavaScript. Answer: the table says "À vérifier" instead of guessing, a step that did not run is never "OK", and every ignore needs a reason and stays visible in the report.
+- **Premier principe**: the owner must be able to prove a release gate. One row per checklist point gives that, and what a machine cannot judge is marked as such.
+- **Rejected**:
+  - an HTML report: Markdown already renders on GitHub and in editors;
+  - an active ZAP scan: it sends forms;
+  - APK analysis: it needs Android tools that are not installed.
+- **Evidence**:
+  - E1 VÉRIFIÉ: checklists 1 and 2 (AGENTS-master).
+  - E2 VÉRIFIÉ: these checks were missing from `kit.py` 1.1.1 (code).
+  - E3 VÉRIFIÉ: the four live sites give plausible tables (runs of 2026-12-02).
+  - E4 VÉRIFIÉ: the false results on the JavaScript-built portfolio, seen in the first run and fixed.
+  - E5 SUPPOSÉ: the consent and analytics patterns cover the tools the owner will use.
+- **Confidence**: 80 % (Haute) = 4 verified / 5 cited, no cap.
+- **G6**: 9 real bugs and 5 suggestions, all handled. Among them:
+  - checklist rows marked OK when a step had not run, and the antivirus note failing point 4;
+  - a settings file saved with a BOM rejected;
+  - the settings file could ignore secrets, start Lighthouse, or point at an address that later resolves to the local network (DNS rebinding: re-checked at every request; the connection still resolves the name again, a residual risk noted in the code);
+  - a crafted script that made the JWT search quadratic (now 0.2 s for 1.8 MB);
+  - "critique" false positives on library constants (private key header, `xoxo-`, `-sk-`);
+  - missed consent and analytics tools;
+  - the comparison mixing commands.
+- **Review on**: 2027-01-02. **Observed result**: (to fill in)

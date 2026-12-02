@@ -40,3 +40,14 @@ Not tested yet: `kit.py` on the owner's own Mac (macOS is covered by CI); `flutt
 | `kit.py` pinned in both workflows | `git show <commit>:kit.py \| sha256sum` compared with the file served by raw.githubusercontent.com at that commit | equal (`1688a1d0…` at `1eeea86`, then `a687390a…` at `e80bc51`) |
 | `security_report.py` | `--self-test`, plus a scan line with and without the new `mobile` counts | OK: the mobile count is shown only when the scan found an app || Weekly site check, first run | `agents-rules` `sites.yml` started by hand (run 46858988482), 4 sites, with Lighthouse | green, nothing at `haute`; the details stay in the private repository. One false positive: Next.js image URLs answer 400 to HEAD and 200 to GET, so 5 images were wrongly reported as broken. Fixed on `stg` (`fced328`: a link is broken only if GET fails too), with a self-test line; the 6th image really answers 404 |
 | Fix `fced328` | self-test on Windows; run 46860542671 (`d8274b3`) | green on all 7 jobs |
+
+## 2026-12-02 — kit 1.2.0 (on `stg`, not released)
+
+| Test | How | Result |
+|---|---|---|
+| Self-test | `python kit.py --self-test`. The local site gains a script with a fake AWS key and a public source map, an inline script with Google Analytics and a fake Supabase `service_role` key, a legal-notice link, a form, a 600 kB image. Plus: settings files (BOM, missing reason, rules that would hide secrets, an unknown key), library constants that look like secrets, a crafted 1.8 MB script, checklist states when steps did not run, an incomplete history file | 79/79 on Windows; the fake secrets appear nowhere in the report or the JSON; the crafted script is searched in 0.2 s |
+| v1.1.1 in use | the three mobile projects' scans and `agents-rules` `sites.yml` on `v1.1.1` | all green; the 5 Next.js false positives are gone; a FIAMC demo image reported once answered 200 again a minute later: links are now checked twice |
+| Owner's sites | `kit.py web` on the four live sites | checklist tables plausible (details in the owner's private triage); no secret in their JavaScript; the JavaScript-built portfolio gets "À vérifier" instead of a false OK |
+| Settings file | `kit.py <folder>` with a `.security-kit.json` (one site, two ignores) | the site is checked, both ignores appear with their reason, checklist point 7 says "écarté avec raison" |
+| Comparison | two runs in a row on the same site | "0 nouveau(x), 0 corrigé(s)" |
+| Cross-review G6 | fresh reviewer, attacker and maintainer | 9 real bugs and 5 suggestions, all handled (see D-007) |

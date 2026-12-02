@@ -17,10 +17,11 @@ Last update: 2026-12-02.
 
 ## Next
 
-- On `stg`, not released yet: `fced328`, a link is broken only if GET fails too. It fixes a false positive on Next.js images; `scan.yml` and `web.yml` are pinned to it in `d8274b3`, CI green. To release as `v1.1.1` (owner's OK needed):
+- `v1.1.1` released 2026-12-02 (owner's OK « oui »): the Next.js false positive is fixed. The three mobile projects and `sites.yml` pin it, all green.
+- On `stg`, not released: kit 1.2.0 (D-007). `scan.yml` and `web.yml` pin `kit.py` `23f4c5c`. To release as `v1.2.0` (owner's OK needed):
   1. fast-forward `main`;
-  2. tag `v1.1.1`;
-  3. pin `agents-rules/.github/workflows/sites.yml` and the three mobile projects to it.
+  2. tag `v1.2.0`;
+  3. pin `sites.yml` and the three mobile projects to it.
 
 1. TaxiApp-Users stays red until the owner revokes the Google API keys of its public history (see SECURITY_TRIAGE.md).
 2. Next kit change: commit on `stg`, self-test green, owner's OK, fast-forward `main`, tag `v1.0.1` (or `v1.1.0`). Each project's Dependabot (once its `dependabot.yml` is on its default branch) then proposes the new pin to its work branch.
