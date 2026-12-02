@@ -18,10 +18,16 @@ Last update: 2026-12-02.
 ## Next
 
 - `v1.1.1` released 2026-12-02 (owner's OK « oui »): the Next.js false positive is fixed. The three mobile projects and `sites.yml` pin it, all green.
-- On `stg`, not released: kit 1.2.0 (D-007). `scan.yml` and `web.yml` pin `kit.py` `23f4c5c`. To release as `v1.2.0` (owner's OK needed):
+- `v1.2.0` released 2026-12-02 (owner's OK « oui »). The three mobile projects and `sites.yml` pin it, all green.
+- On `stg`, not released: kit 1.3.0 (decision D-008). `scan.yml` and `web.yml` pin `kit.py` `33571cb`. To release as `v1.3.0` (owner's OK needed):
   1. fast-forward `main`;
-  2. tag `v1.2.0`;
+  2. tag `v1.3.0`;
   3. pin `sites.yml` and the three mobile projects to it.
+- Next versions chosen by the council (D-008), one at a time:
+  - O5, a watch on new versions of the pinned tools;
+  - O6, `scan.yml` building its report through `kit.py`;
+  - O7, a crawl per language;
+  - O10, store compliance, after a check at the source.
 
 1. TaxiApp-Users stays red until the owner revokes the Google API keys of its public history (see SECURITY_TRIAGE.md).
 2. Next kit change: commit on `stg`, self-test green, owner's OK, fast-forward `main`, tag `v1.0.1` (or `v1.1.0`). Each project's Dependabot (once its `dependabot.yml` is on its default branch) then proposes the new pin to its work branch.

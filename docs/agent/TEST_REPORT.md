@@ -51,3 +51,13 @@ Not tested yet: `kit.py` on the owner's own Mac (macOS is covered by CI); `flutt
 | Settings file | `kit.py <folder>` with a `.security-kit.json` (one site, two ignores) | the site is checked, both ignores appear with their reason, checklist point 7 says "écarté avec raison" |
 | Comparison | two runs in a row on the same site | "0 nouveau(x), 0 corrigé(s)" |
 | Cross-review G6 | fresh reviewer, attacker and maintainer | 9 real bugs and 5 suggestions, all handled (see D-007) |
+
+## 2026-12-02 — kit 1.3.0 (on `stg`, not released) and v1.2.0 in use
+
+| Test | How | Result |
+|---|---|---|
+| v1.2.0 in use | the three mobile projects' scans and `sites.yml` run 46872608236 on `v1.2.0` | all green; the weekly report now holds the Checklist 1 table of the four sites |
+| Self-test | `python kit.py --self-test`. Added: Checklist 2 on fixture projects (every hole found; with the protections in place, points 2–7 stay "to check"; a library without a server is "nothing to prove"; an app on Firebase must prove its rules); the GitHub Actions checks (bad and good workflows); usual safe patterns (a secret piped to a file, PR numbers and SHAs); quoted Supabase schemas; crafted 200 kB workflow and code files; the HTML report with hostile strings | 101/101 on Windows; crafted inputs read in under 2 s |
+| Real projects | Checklist 2 and the workflow checks on ten of the owner's repositories | plausible states, details in the owner's private triage. One false "other server" (Java algorithms, Android code) found and fixed (server stacks now come from their dependency files) |
+| HTML report | full run on a PHP repository, page served on 127.0.0.1 and looked at in a browser | readable: colours by severity, both checklists, findings with their fix; no script in the page |
+| Cross-review G6 | fresh reviewer, attacker and maintainer | real bugs, all fixed with a self-test line where they can be tested: regexes slow on crafted files (now linear); the HTML could overwrite a file next to `--out` (now written in the kit's own folder only); quoted Supabase schemas; frequent false "haute" (PR numbers and SHAs, a secret piped to a file, a user id passed as a function argument); hashed-name filter skipping real source files; Checklist 2 point 1 computed before the site and app checks; BOM in `package.json`; a project file that links to itself |
