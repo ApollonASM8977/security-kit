@@ -805,7 +805,8 @@ def run_lighthouse(url, rep):
     if r.returncode:
         rep.tool_error("lighthouse", last_line(r.stderr))
         return
-    rep.tools["lighthouse"] = f"{LIGHTHOUSE_VERSION}, mobile, mesuré depuis ce PC (pas une machine neutre)"
+    where = "un serveur GitHub Actions" if os.environ.get("GITHUB_ACTIONS") == "true" else "ce PC (pas une machine neutre)"
+    rep.tools["lighthouse"] = f"{LIGHTHOUSE_VERSION}, mobile, mesuré depuis {where}"
     limits = {"performance": (96, "moyenne"), "accessibility": (90, "moyenne"), "best-practices": (90, "basse"), "seo": (90, "basse")}
     for cat, (limit, sev) in limits.items():
         score = data.get("categories", {}).get(cat, {}).get("score")
