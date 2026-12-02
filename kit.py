@@ -449,7 +449,7 @@ class Web:
             return None
         try:
             r = self.fetch(url, "HEAD", external=external)
-            if r.status in (403, 405, 501):  # some servers refuse HEAD
+            if r.status >= 400:  # many servers mishandle HEAD (Next.js images answer 400): only a GET error counts
                 r = self.fetch(url, limit=1, external=external)
             return r.status
         except RuntimeError:
@@ -1114,14 +1114,17 @@ def self_test():
             return ok
 
         def do_HEAD(self):
-            self.do_GET()
+            if self.path.startswith("/_next/image"):  # like Next.js: HEAD refused, GET served
+                self.send(400, "")
+            else:
+                self.do_GET()
 
         def do_GET(self):
             port = self.server.server_address[1]
             pages = {
                 "/": "<html><head><title>t</title><link rel='icon' href='/favicon.ico'></head><body><a href='/ok'>ok</a>"
                      "<a href='/missing'>x</a><a href='http://[x'>malformed</a><a href='/away'>away</a>"
-                     "<img src='/favicon.ico'><img src='/favicon.ico' alt=''></body></html>",
+                     "<img src='/favicon.ico'><img src='/_next/image?url=%2Flogo.png&w=64&q=75' alt='logo'></body></html>",
                 "/ok": "<html lang='fr'><body>ok</body></html>",
                 "/favicon.ico": "icon",
                 "/robots.txt": "User-agent: *\nAllow: /\n\nUser-agent: GPTBot\nDisallow: /\nSitemap: /sitemap.xml\n",
@@ -1160,6 +1163,7 @@ def self_test():
     check(set(methods) <= {"GET", "HEAD"} and methods, f"local site: only GET and HEAD were sent ({sorted(set(methods))})")
     check(not any("/missing" in f.where and f.sev != "moyenne" for f in r.findings), "local site: a broken internal link is 'moyenne'")
     check(not any("169.254" in f.where for f in r.findings), "local site: a sitemap entry on another host is never requested")
+    check(not any("_next/image" in f.where for f in r.findings), "local site: an image that refuses HEAD but serves GET is not broken")
     check("web.redirect-offsite" in away.ids() and not away.errors, "a redirect to another host stops the check, nothing is sent there")
     w = Web(delay=0)
     w.scope(site)
