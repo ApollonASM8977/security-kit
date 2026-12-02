@@ -87,6 +87,9 @@ TOOLS = {
 }
 SEMGREP_VERSION = "1.187.0"
 LIGHTHOUSE_VERSION = "13.6.0"  # npm, Apache-2.0, released 2026-10-27
+# Its dependencies are resolved as they were on this day: a version published since (even a malicious one, even one npm
+# does not serve yet) is never installed. Move it forward with LIGHTHOUSE_VERSION, a week or more after the release.
+LIGHTHOUSE_DEPS_BEFORE = "2026-11-25"
 
 
 # ---------------------------------------------------------------------------------------------------------- report
@@ -1168,7 +1171,8 @@ def run_lighthouse(url, rep):
         out = pathlib.Path(tmp) / "lh.json"
         for _ in range(2):  # Chrome sometimes fails its first start on a fresh machine: one more try
             try:
-                r = run(cmd + ["--yes", f"lighthouse@{LIGHTHOUSE_VERSION}", url, "--output=json", f"--output-path={out}", "--quiet",
+                r = run(cmd + [f"--before={LIGHTHOUSE_DEPS_BEFORE}", "--yes", f"lighthouse@{LIGHTHOUSE_VERSION}", url, "--output=json",
+                               f"--output-path={out}", "--quiet",
                                "--chrome-flags=--headless=new", "--only-categories=performance,accessibility,best-practices,seo"], timeout=900)
             except (OSError, subprocess.SubprocessError) as e:
                 rep.tool_error("lighthouse", e)
