@@ -84,3 +84,42 @@
   - missed consent and analytics tools;
   - the comparison mixing commands.
 - **Review on**: 2027-01-02. **Observed result**: (to fill in)
+
+## D-008 — kit 1.3.0: what the kit still missed (2026-12-02, owner's request: put the kit before the council, find what it lacks, improve it)
+- **Council**: `complet`, experts Red Team, Blue Team, Qualité/test, UX. Independent audit: À RENFORCER on 3 lines:
+  - proofs for 3 facts;
+  - the public "counts only" rule and the owner's OK for `main` not stated;
+  - unproven claims.
+
+  All corrected; confidence recomputed to 73 % (Moyenne) = 8 verified / 11 cited, no cap. No second audit.
+- **Decision**: version 1.3.0 on `stg`:
+  - O1, a Checklist 2 table per project;
+  - O3, Lighthouse 13 audits mapped into Checklist 1;
+  - O2a, GitHub Actions hygiene rules built into the kit;
+  - O4, an HTML copy of every report.
+- **Rules agreed**:
+  - points 2–7 of Checklist 2 are never "OK" from a hint (only tests prove them);
+  - the HTML is escaped, with no script and a CSP `default-src 'none'`;
+  - a Lighthouse audit that is missing is "not measured";
+  - Checklist 2 exists only in local reports, outside every repository.
+- **Evidence**:
+  - checklist 2 had only point 1 covered (AGENTS-master and `kit.py` 1.2.0);
+  - Lighthouse 13.6.0 has `target-size`, `image-alt`, `color-contrast`, `third-party-cookies`, `image-delivery-insight` and no `content-width` (npx cache, 2026-12-02);
+  - 18 of 19 repositories pin their actions by SHA and declare `permissions`, twindesk being the exception (grep, 2026-12-02);
+  - the pinned tools are the latest releases (GitHub API, 2026-12-02);
+  - Lighthouse already runs weekly (`sites.yml` run 46858988482).
+- **Deferred, each to its own version**:
+  - O5, a watch on new versions of the pinned tools;
+  - O6, `scan.yml` building its report through `kit.py` (the D-006 minority view);
+  - O7, a crawl per language;
+  - O10, store compliance (Play target API, iOS privacy manifest), to be checked at the source first.
+- **Rejected**:
+  - zizmor: one more binary for a risk the repositories do not have today;
+  - SPF/DMARC: the owner has no domain of their own;
+  - axe-core: Lighthouse covers it.
+- **Minority**: the Expansionniste wanted the tool-version watch (O5) now.
+- **Stop conditions**:
+  - a ✅ without tool proof on points 2–7;
+  - a script running in the HTML report;
+  - the self-test red on one system.
+- **Review on**: 2027-01-02. **Observed result**: (to fill in)

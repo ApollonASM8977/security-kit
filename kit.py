@@ -44,12 +44,13 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import webbrowser
 import xml.etree.ElementTree as ET
 import zipfile
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 HERE = pathlib.Path(__file__).resolve().parent
-HOME = pathlib.Path(os.environ.get("SECURITY_KIT_HOME") or pathlib.Path.home() / ".security-kit")
+HOME = pathlib.Path(os.environ.get("SECURITY_KIT_HOME") or pathlib.Path.home() / ".security-kit").resolve()
 UA = f"security-kit/{VERSION} (+https://github.com/ApollonASM8977/security-kit)"
 WINDOWS = sys.platform == "win32"
 LEVELS = ["critique", "haute", "moyenne", "basse", "info"]
@@ -182,6 +183,62 @@ class Report:
         return "\n".join(out) + "\n"
 
 
+HTML_CSS = """
+:root{--bg:#fff;--fg:#1f2328;--muted:#59636e;--line:#d1d9e0;--card:#f6f8fa}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--line:#3d444d;--card:#151b23}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1100px;margin:auto;padding:24px 16px 64px}h1{margin:0 0 4px;font-size:26px}h2{margin:32px 0 8px;font-size:19px}
+.meta{color:var(--muted);margin:0 0 16px;word-break:break-all}
+.counts{display:flex;flex-wrap:wrap;gap:8px}.count{flex:1 1 110px;border-radius:10px;padding:10px 14px;color:#fff}
+.count b{display:block;font-size:26px}.critique{background:#7f1d1d}.haute{background:#c62828}.moyenne{background:#d9480f}
+.basse{background:#946200}.info{background:#1f5fbf}
+table{width:100%;border-collapse:collapse;margin:6px 0}th,td{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top}
+th{background:var(--card);font-weight:600}td{overflow-wrap:anywhere}
+.sev{display:inline-block;border-radius:999px;padding:1px 9px;color:#fff;font-size:12px;white-space:nowrap}
+.ok{color:#1a7f37;font-weight:600}.bad{color:#cf222e;font-weight:600}.ask{color:#9a6700;font-weight:600}.na{color:var(--muted)}
+td.ok,td.bad,td.ask,td.na{white-space:nowrap}
+code{font:13px ui-monospace,SFMono-Regular,Consolas,monospace;background:var(--card);padding:1px 4px;border-radius:4px}
+details{margin-top:24px}summary{cursor:pointer;font-weight:600}
+"""
+
+
+def html_report(r):
+    """The same data as the Markdown, for a browser: every text escaped, no script, a CSP that forbids loading anything."""
+    e = lambda x: html.escape(str(x), quote=True)  # noqa: E731
+    css_state = lambda s: "ok" if s.startswith("✅") else "bad" if s.startswith("⚠") else "ask" if s.startswith("❔") else "na"  # noqa: E731
+    c = r.counts()
+    out = ["<!doctype html><html lang='fr'><head><meta charset='utf-8'>",
+           "<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline'\">",
+           "<meta name='viewport' content='width=device-width, initial-scale=1'><meta name='referrer' content='no-referrer'>",
+           f"<title>Rapport security-kit</title><style>{HTML_CSS}</style></head><body><main>",
+           "<h1>Rapport security-kit</h1>",
+           f"<p class='meta'>{e(', '.join(r.targets))} — le {e(now())} — security-kit {e(VERSION)}</p>",
+           "<div class='counts'>" + "".join(f"<div class='count {lvl}'><b>{c[lvl]}</b>{lvl}</div>" for lvl in LEVELS) + "</div>"]
+    if r.since:
+        s = r.since
+        out.append(f"<h2>Depuis le dernier rapport ({e(s['date'])})</h2><p><b>{len(s['new'])} nouveau(x)</b>, <b>{len(s['fixed'])} corrigé(s)</b>.</p><ul>")
+        out += [f"<li>nouveau : {e(x)}</li>" for x in s["new"][:15]] + [f"<li>corrigé : {e(x)}</li>" for x in s["fixed"][:15]]
+        out.append("</ul>")
+    for title, rows in r.checklists:
+        out.append(f"<h2>{e(title)}</h2><table><tr><th>Point</th><th>État</th><th>Détail</th></tr>")
+        out += [f"<tr><td>{e(pt)}</td><td class='{css_state(st)}'>{e(st)}</td><td>{e(d)}</td></tr>" for pt, st, d in rows]
+        out.append("</table>")
+    if r.findings:
+        out.append("<h2>Constats, du plus grave au moins grave</h2><table><tr><th>Gravité</th><th>Contrôle</th><th>Où</th><th>Que faire</th></tr>")
+        out += [f"<tr><td><span class='sev {e(f.sev)}'>{e(f.sev)}</span></td><td>{e(f.title)}<br><code>{e(f.id)}</code></td>"
+                f"<td>{e(f.where) or '-'}</td><td>{e(f.fix) or '-'}</td></tr>" for f in r.sorted()]
+        out.append("</table>")
+    if r.ignore:
+        out.append("<h2>Ignorés (prouvés sans danger)</h2><table><tr><th>Contrôle</th><th>Raison</th><th>Écartés</th></tr>")
+        out += [f"<tr><td><code>{e(k)}</code></td><td>{e(v)}</td><td>{r.ignored.get(k, 0)}</td></tr>" for k, v in r.ignore.items()]
+        out.append("</table>")
+    out.append("<h2>Outils</h2><table>" + "".join(f"<tr><td>{e(k)}</td><td>{e(v)}</td></tr>" for k, v in r.tools.items()) + "</table>")
+    if r.passed:
+        out.append(f"<details><summary>{len(r.passed)} contrôle(s) réussi(s)</summary><ul>" + "".join(f"<li>{e(x)}</li>" for x in r.passed) + "</ul></details>")
+    out.append("</main></body></html>")
+    return "\n".join(out) + "\n"
+
+
 def compare(previous, rep):
     """New and fixed findings since the previous JSON report of the same target (key: control id and place)."""
     key = lambda f: f"{f.get('id')} — {f.get('where')}"  # noqa: E731
@@ -280,7 +337,7 @@ def setup(with_semgrep):
 def rel(path, root):
     try:
         return pathlib.Path(path).resolve().relative_to(pathlib.Path(root).resolve()).as_posix()
-    except (ValueError, OSError):
+    except (ValueError, OSError, RuntimeError):
         return str(path)
 
 
@@ -674,10 +731,9 @@ def web(url, rep: Report, max_pages=20, external=False, lighthouse=False, client
     phase("JavaScript", js_checks, w, site, rep)
     phase("images", image_checks, w, site, rep)
     compliance_checks(site, rep)
-    if lighthouse:
-        run_lighthouse(home.url, rep)
+    lh = run_lighthouse(home.url, rep) if lighthouse else None
     ignored_now = [k for k, n in rep.ignored.items() if n > ignored_before.get(k, 0)]
-    checklist1(site, rep.findings[start:], ignored_now, lighthouse, rep, rep.errors[errors_before:])
+    checklist1(site, rep.findings[start:], ignored_now, lighthouse, rep, rep.errors[errors_before:], lh or {})
 
 
 def http_redirect(w, final, rep):
@@ -1027,7 +1083,7 @@ def compliance_checks(site, rep):
                 "Installer une mesure sans cookie (Plausible, Umami, Vercel Analytics…) : pas de bandeau nécessaire.")
 
 
-def checklist1(site, findings, ignored, lighthouse, rep, errors=()):
+def checklist1(site, findings, ignored, lighthouse, rep, errors=(), lh=None):
     """Checklist 1 of the owner's rules, point by point, from what this run saw. A step that did not run is never 'OK'."""
     OK, BAD, ASK, NA = "✅ OK", "⚠️ À corriger", "❔ À vérifier", "➖ Non mesuré"
 
@@ -1038,6 +1094,7 @@ def checklist1(site, findings, ignored, lighthouse, rep, errors=()):
             return BAD, f"{bad_detail} ({', '.join(hit)})"
         return OK, ok_detail + (f" ; écarté avec raison : {', '.join(skipped)}" if skipped else "")
 
+    lh = lh or {}
     ids = {f.id for f in findings}
     critical_js = any(f.id.startswith("web.js-secret.") and f.sev == "critique" for f in findings)
     lh_ran = lighthouse and str(rep.tools.get("lighthouse", "")).startswith(LIGHTHOUSE_VERSION)
@@ -1054,20 +1111,26 @@ def checklist1(site, findings, ignored, lighthouse, rep, errors=()):
          else f"{site.get('scripts_read', 0)} fichier(s) JavaScript et les scripts intégrés lus"),
         ("4. HTTPS forcé et HSTS",) + state(["web.no-https", "web.http-open", "web.hsts", "web.hsts-short", "web.tls-invalid", "web.tls-expiry"],
                                            "redirection et HSTS en place", "à corriger"),
-        ("5. Bandeau cookies si traceurs",) + state(["web.cookie-consent"],
-                                                    "outil de consentement détecté : vérifier que refuser est aussi simple qu'accepter" if site["trackers"] and site["consent"]
-                                                    else "aucun traceur détecté", "traceurs sans consentement"),
+        ("5. Bandeau cookies si traceurs",) + state(["web.cookie-consent", "web.third-party-cookies"],
+                                                    ("outil de consentement détecté : vérifier que refuser est aussi simple qu'accepter" if site["trackers"] and site["consent"]
+                                                     else "aucun traceur détecté") + (" ; aucun cookie tiers au chargement (Lighthouse)" if lh.get("third-party-cookies") == 1 else ""),
+                                                    "traceurs ou cookies tiers sans consentement"),
         ("6. Favicon et icônes",) + state(["web.favicon", "web.touch-icon"], "favicon et icône téléphone présents", "icône manquante"),
         ("7. sitemap.xml et robots.txt",) + state(["web.sitemap", "web.robots", "web.sitemap-broken", "web.robots-blocks-all"], "présents et cohérents", "à revoir"),
-        ("8. Texte alternatif des images",) + (state(["web.img-alt"], "toutes les images ont un alt", "images sans alt") if site["images"] or not site["spa"]
-                                               else (ASK, "aucune image dans le HTML (page construite en JavaScript) : voir Lighthouse")),
-        ("9. Images légères et au bon format",) + (state(["web.image-heavy", "web.image-format"], f"{site.get('images_checked', 0)} image(s) vérifiée(s) (chargement différé non vérifié)", "à optimiser")
-                                                   if site.get("images_checked") else (ASK, "aucune image vue dans le HTML : voir Lighthouse")),
+        ("8. Texte alternatif des images",) + (state(["web.img-alt"], "toutes les images ont un alt" + (" (aussi vérifié par Lighthouse)" if lh.get("image-alt") == 1 else ""), "images sans alt")
+                                               if site["images"] or not site["spa"] or "image-alt" in lh
+                                               else (ASK, "aucune image dans le HTML (page construite en JavaScript) : relancer avec --lighthouse")),
+        ("9. Images légères et au bon format",) + (state(["web.image-heavy", "web.image-format", "web.lighthouse-images"],
+                                                         f"{site.get('images_checked', 0)} image(s) vérifiée(s)" + ("; livraison des images validée par Lighthouse" if "image-delivery-insight" in lh
+                                                                                                                 else " (chargement différé non vérifié)"), "à optimiser")
+                                                   if site.get("images_checked") or "image-delivery-insight" in lh
+                                                   else (ASK, "aucune image vue dans le HTML : relancer avec --lighthouse")),
         ("10. Lighthouse mobile ≥ 96",) + ((NA, "Lighthouse n'a pas tourné (--lighthouse, Node.js et Chrome)") if not lh_ran
                                           else state(["web.lighthouse-performance"], "score atteint", "score insuffisant")),
         ("11. Contraste WCAG AA",) + ((NA, "Lighthouse n'a pas tourné (--lighthouse, Node.js et Chrome)") if not lh_ran
                                      else state(["web.contrast", "web.lighthouse-accessibility"], "aucun défaut signalé par Lighthouse", "défauts signalés")),
-        ("12. Adapté au mobile",) + state(["web.viewport"], "viewport présent (défilement horizontal de 360 à 412 px non vérifié)", "pas de viewport"),
+        ("12. Adapté au mobile",) + state(["web.viewport", "web.touch-targets"], "viewport présent" + ("; cibles tactiles validées par Lighthouse" if lh.get("target-size") == 1 else "")
+                                          + " (défilement horizontal de 360 à 412 px à vérifier à l'œil)", "à corriger"),
         ("13. Page 404 personnalisée",) + state(["web.soft-404"], "une adresse inexistante répond 404", "répond 200"),
         ("14. Aucun lien cassé",) + ((ASK, "contrôle des liens incomplet (plafond de requêtes)") if "web.links-not-checked" in ids and not
                                      {"web.broken-link", "web.sitemap-broken"} & ids else
@@ -1125,8 +1188,292 @@ def run_lighthouse(url, rep):
             rep.add("web", f"web.lighthouse-{cat}", sev, f"Lighthouse {cat} : {s}/100 (objectif {limit})", url, "Voir le rapport Lighthouse détaillé (npx lighthouse --view).")
         else:
             rep.ok(f"Lighthouse {cat} : {s}/100")
-    if data.get("audits", {}).get("color-contrast", {}).get("score") == 0:
+    audits = data.get("audits", {})
+    # Audits of Lighthouse 13 that answer checklist 1. One that is missing (renamed in a later version) stays "not measured".
+    lh = {k: audits[k].get("score") for k in ("color-contrast", "target-size", "image-alt", "image-delivery-insight", "third-party-cookies")
+          if k in audits and isinstance(audits[k], dict)}
+    if lh.get("color-contrast") == 0:
         rep.add("web", "web.contrast", "moyenne", "Contraste des couleurs insuffisant (WCAG AA)", url, "Corriger les couleurs signalées par Lighthouse.")
+    if lh.get("target-size") == 0:
+        rep.add("web", "web.touch-targets", "moyenne", "Cibles tactiles trop petites ou trop serrées sur téléphone (Lighthouse)", url,
+                "Au moins 24 × 24 px et un espace entre les boutons et les liens.")
+    if lh.get("image-alt") == 0:
+        rep.add("web", "web.img-alt", "basse", "Images sans texte alternatif, vues par Lighthouse dans la page affichée", url,
+                "Ajouter un `alt` qui décrit l'image (`alt=\"\"` si elle est décorative).")
+    if isinstance(lh.get("image-delivery-insight"), (int, float)) and lh["image-delivery-insight"] < 0.9:
+        rep.add("web", "web.lighthouse-images", "basse", "Images à mieux livrer : format, compression ou dimensions (Lighthouse)", url,
+                "Voir « Improve image delivery » dans le rapport Lighthouse.")
+    if lh.get("third-party-cookies") == 0:
+        rep.add("web", "web.third-party-cookies", "moyenne", "Des cookies tiers sont déposés au chargement de la page (Lighthouse)", url,
+                "Ne les déposer qu'après consentement, ou retirer le service qui les dépose.")
+    return lh
+
+
+# -------------------------------------------------------------------------------------------- project: checklist 2
+
+CODE_EXT = {".php", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".py", ".sql", ".rb", ".go", ".dart", ".vue", ".svelte", ".rules", ".csproj"}
+MANIFESTS = {"package.json", "composer.json", "requirements.txt", "pyproject.toml", "Pipfile", "pubspec.yaml", "database.rules.json",
+             "Gemfile", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts"}
+BAAS = re.compile(r"cloud_firestore|firebase_database|firebase_auth|firebase/firestore|firebase/database|@react-native-firebase")
+# Servers the kit has no hint for (Rails, Sinatra, Go web frameworks, Spring, ASP.NET): "to check", never "nothing to prove".
+OTHER_SERVER = re.compile(r"\b(?:rails|sinatra|gin-gonic|labstack/echo|gofiber|gorilla/mux|go-chi|spring-boot|Microsoft\.AspNetCore|Microsoft\.NET\.Sdk\.Web)\b")
+PUBLIC_ENV_SECRET = re.compile(r"\b(?:NEXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC|NUXT_PUBLIC|PUBLIC)_[A-Z0-9_]*(?:SECRET|PRIVATE|SERVICE_ROLE|PASSWORD)[A-Z0-9_]*")
+SERVER_PACKAGES = {"express", "fastify", "koa", "hono", "@nestjs/core", "next", "nuxt", "@sveltejs/kit", "@remix-run/node", "@hapi/hapi", "firebase-admin"}
+RATE_LIMIT = re.compile(r"express-rate-limit|rate-limiter-flexible|@upstash/ratelimit|express-slow-down|@nestjs/throttler|throttle:|RateLimiter::|throttleApi|"
+                        r"django[-_]ratelimit|@ratelimit|throttle_classes|DEFAULT_THROTTLE|slowapi|flask[-_]limiter|failed_?logins|locked_?until|"
+                        r"too_?many_?attempts|lockout", re.I)
+AUTH = re.compile(r"['\"/](?:login|signin|sign-in|register|signup|sign-up|forgot[-_]?password|reset[-_]?password|password/reset|connexion|inscription)(?:\.php)?['\"/?]", re.I)
+USER_ID_FROM_REQUEST = re.compile(r"(?:user_?id|userId|owner_?id|ownerId)['\"]?[ \t]*[:=][ \t]*(?:req\.(?:body|query)|request\.(?:data|POST|GET|json|form|args)|"
+                                  r"\$request->(?:input|get|post)\(\s*['\"](?:user_?id|owner_?id)|\$_(?:POST|GET|REQUEST)\[['\"](?:user_?id|owner_?id))")
+MASS = [(r"protected\s+\$guarded\s*=\s*\[\s*\]", "Laravel : `$guarded = []`, tous les champs sont modifiables"),
+        (r"(?:::|->)(?:create|update|fill|forceCreate|forceFill)\(\s*\$request->all\(\)", "Laravel : `create($request->all())`"),
+        (r"fields\s*=\s*['\"]__all__['\"]", "Django : `fields = '__all__'`"),
+        (r"\.(?:create|update|updateOne|updateMany|findByIdAndUpdate|insert|upsert)\(\s*req\.body\s*[,)]", "Node : `create(req.body)`"),
+        (r"new\s+\w+\(\s*req\.body\s*\)", "Node : `new Model(req.body)`"),
+        (r"Object\.assign\(\s*[\w.]+\s*,\s*req\.body\s*\)", "Node : `Object.assign(x, req.body)`"),
+        (r"\(\s*\*\*\s*request\.(?:json|form|data)\b", "Python : `Model(**request.json)`")]
+PAYMENTS = re.compile(r"\"stripe\"|stripe/stripe-php|^[ \t]*stripe\b|paypal|cinetpay|paydunya|fedapay|kkiapay|flutterwave|paystack|lemonsqueezy|paddle", re.I | re.M)
+STRIPE_SIGNATURE = re.compile(r"constructEvent|construct_event|verifyHeader|verify_header")
+CLIENT_PRICE = re.compile(r"(?:unit_amount|amount|price)[ \t]*[:=][ \t]*(?:req\.body|request\.(?:data|json|POST|form)|\$request->(?:input|get|post)\(|\$_POST)")
+OWNERSHIP_TEST = re.compile(r"(?:403|404|forbidden|not.?found|unauthori[sz]ed).{0,400}?(?:other|another|autre|second|user[ _-]?b|attacker|intruder|stranger)|"
+                            r"(?:other|another|autre|second|user[ _-]?b|attacker|intruder|stranger).{0,400}?(?:403|404|forbidden|not.?found|unauthori[sz]ed)|"
+                            r"\bidor\b|cross[-_ ]?user|other[-_ ]user|another[-_ ]user|autre[-_ ]utilisateur|someone[-_ ]else|\bvictim", re.I | re.S)
+TEST_PATH = re.compile(r"(?:^|/)(?:tests?|__tests__|spec|e2e)(?:/|$)|(?:_test|\.test|\.spec|Test)\.[a-z]+$|(?:^|/)(?:tests?\.py|test_[^/]+\.py)$")
+
+
+def project_files(root, limit=6000):
+    """The project's own source: compiled bundles (minified, hashed names, web assets copied into an app) are skipped."""
+    files, budget = [], 60_000_000
+    for f in walk(root):
+        if f.suffix.lower() in CODE_EXT or f.name in MANIFESTS:
+            path = rel(f, root)
+            if (f.is_symlink() or "/assets/public/" in f"/{path}" or "/site-packages/" in f"/{path}" or ".min." in f.name
+                    or re.search(r"[-.](?=[A-Za-z0-9_]*\d)[A-Za-z0-9_]{8,}\.(?:js|mjs|css)$", f.name)):
+                continue
+            try:
+                text = read_small(f, 1_000_000).decode("utf-8", "replace")
+            except (OSError, ValueError):
+                continue
+            if f.suffix.lower() in (".js", ".mjs", ".cjs") and any(len(line) > 3000 for line in text.splitlines()):
+                continue  # minified
+            files.append((path, text))
+            budget -= len(text)
+            if len(files) >= limit or budget <= 0:  # shortcut: very big repositories are read in part only
+                break
+    return files
+
+
+def has_server(files):
+    """A server of its own: from the dependency files and the imports, never from words found anywhere in the code."""
+    for path, text in files:
+        name = path.rsplit("/", 1)[-1]
+        if name == "package.json":
+            try:
+                deps = json.loads(text.lstrip("\ufeff")).get("dependencies")  # a BOM, as PowerShell 5.1 writes
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(deps, dict) and set(deps) & SERVER_PACKAGES:
+                return True
+        elif name == "composer.json" and "laravel/framework" in text or path.endswith(".php"):
+            return True
+        elif name in ("requirements.txt", "pyproject.toml", "Pipfile") and re.search(r"(?im)^[ \t]*[\"']?(?:django|fastapi|flask|starlette|aiohttp|tornado)\b", text):
+            return True
+        elif path.endswith(".py") and re.search(r"(?m)^[ \t]*(?:from|import)[ \t]+(?:flask|fastapi|django|starlette|aiohttp)\b", text):
+            return True
+    return False
+
+
+def first_lines(files, rx, n=3):
+    """`file:line` of the first matches, for the report."""
+    out = []
+    for path, text in files:
+        for m in re.finditer(rx, text):
+            out.append(f"{path}:{text.count(chr(10), 0, m.start()) + 1}")
+            if len(out) >= n:
+                return out
+    return out
+
+
+def checklist2(root, rep):
+    """Checklist 2 (security before shipping), point by point. Points 2 to 7 can only be proven by tests: a hint gives
+    "À vérifier", a hole found gives "À corriger", never "OK" (decision D-008)."""
+    OK, BAD, ASK, NA = "✅ OK", "⚠️ À corriger", "❔ À vérifier", "➖ Sans objet"
+    files = project_files(root)
+    code = [(p, t) for p, t in files if not TEST_PATH.search(p)]
+    tests = [(p, t) for p, t in files if TEST_PATH.search(p)]
+    blob = "\n".join(t for _, t in code)
+    server = has_server(code)
+    supabase = "supabase" in blob.lower()
+    firebase_rules = [(p, t) for p, t in files if p.endswith((".rules", "database.rules.json"))]
+    rows = []
+
+    # 1. Secrets: proven by the scanners.
+    leaked = first_lines(code, PUBLIC_ENV_SECRET)
+    if leaked:
+        rep.add("projet", "project.public-env-secret", "haute", "Une variable envoyée au navigateur porte un nom de secret (NEXT_PUBLIC_…SECRET, VITE_…PRIVATE…)",
+                ", ".join(leaked), "Tout ce qui commence par NEXT_PUBLIC_, VITE_, REACT_APP_… est public : garder le secret côté serveur seulement.")
+    secrets = any(f.id.startswith(("secret.", "web.js-secret.")) and f.sev == "critique" or f.id == "mobile.tracked-signing" for f in rep.findings)
+    hidden = [k for k, n in rep.ignored.items() if n and touches_secrets(k)]
+    gl = str(rep.tools.get("gitleaks", ""))
+    if secrets or leaked:
+        rows.append(("1. Aucun secret dans le code ni envoyé au navigateur", BAD, "secret ou variable publique au nom secret : voir les constats"))
+    elif hidden:
+        rows.append(("1. Aucun secret dans le code ni envoyé au navigateur", ASK, f"des secrets ont été écartés ({', '.join(hidden)}) : à justifier"))
+    elif gl.startswith(TOOLS["gitleaks"]["version"]):
+        rows.append(("1. Aucun secret dans le code ni envoyé au navigateur", OK, f"gitleaks : aucun secret ({gl}) ; aucune variable publique au nom secret"))
+    else:
+        rows.append(("1. Aucun secret dans le code ni envoyé au navigateur", NA, "gitleaks n'a pas tourné"))
+    if not server and not supabase and not firebase_rules:
+        manifests = "\n".join(t for p, t in code if p.rsplit("/", 1)[-1] in MANIFESTS or p.endswith(".csproj"))
+        baas = BAAS.search(blob) or OTHER_SERVER.search(manifests)
+        for label in ("2. Chaque route vérifie le propriétaire", "3. Règles d'accès à la base (RLS)", "4. Schéma strict (affectation de masse)",
+                      "5. Paiements vérifiés côté serveur", "6. Limites de débit", "7. Test « A contre B »"):
+            rows.append((label, ASK, f"le serveur est un service ({baas.group(0)}) : prouver ses règles d'accès depuis sa console, avec deux comptes")
+                         if baas else (label, NA, "pas de serveur ni de base de données dans ce projet"))
+        rep.checklists.append((cell(f"Checklist 2 — {root.name}", 120), rows))
+        return
+
+    # 2. Ownership: a user id taken from the request is a hole; otherwise only a test proves it.
+    trusted = first_lines(code, USER_ID_FROM_REQUEST)
+    if trusted:
+        rep.add("projet", "project.user-id-from-request", "moyenne", "Un identifiant d'utilisateur semble lu dans la requête au lieu de la session (à vérifier)",
+                ", ".join(trusted), "Prendre l'utilisateur de la session (auth()->id(), request.user, req.user), jamais du corps ou de l'URL.")
+    rows.append(("2. Chaque route vérifie le propriétaire", BAD if trusted else ASK,
+                 "identifiant d'utilisateur lu dans la requête : voir les constats" if trusted
+                 else "à prouver par le test du point 7 (le kit ne peut pas suivre chaque route)"))
+
+    # 3. Database access rules.
+    sql = "\n".join(t for p, t in code if p.endswith(".sql"))
+    tables = {x.lower() for x in re.findall(r"create\s+table\s+(?:if\s+not\s+exists\s+)?(?:\"?\w+\"?\.)?\"?(\w+)\"?", sql, re.I)}
+    rls = {x.lower() for x in re.findall(r"alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(?:\"?\w+\"?\.)?\"?(\w+)\"?\s+enable\s+row\s+level\s+security", sql, re.I)}
+    open_rules = first_lines(firebase_rules, r"allow\s+(?:read|write|read\s*,\s*write)\s*:\s*if\s+true|\"\.(?:read|write)\"\s*:\s*true")
+    if open_rules:
+        rep.add("projet", "project.firebase-open-rules", "critique", "Règles Firebase ouvertes à tous (if true / \".read\": true)", ", ".join(open_rules),
+                "Limiter chaque règle à l'utilisateur connecté et à ses propres données (request.auth.uid).")
+        rows.append(("3. Règles d'accès à la base (RLS)", BAD, "règles Firebase ouvertes : voir les constats"))
+    elif supabase and tables - rls:
+        missing = sorted(tables - rls)
+        rep.add("projet", "project.rls-missing", "haute", f"{len(missing)} table(s) Supabase sans RLS dans les migrations : {', '.join(missing[:8])}", "migrations SQL",
+                "`alter table … enable row level security;` puis des règles limitées à auth.uid().")
+        rows.append(("3. Règles d'accès à la base (RLS)", BAD, "tables sans RLS : voir les constats"))
+    elif supabase and tables:
+        rows.append(("3. Règles d'accès à la base (RLS)", ASK, f"RLS activé sur les {len(tables)} table(s) des migrations : le prouver par une requête d'un autre utilisateur"))
+    else:
+        rows.append(("3. Règles d'accès à la base (RLS)", ASK, "pas de RLS lisible dans le dépôt : montrer où chaque requête est limitée au propriétaire, et le prouver"))
+
+    # 4. Mass assignment.
+    holes = [(label, first_lines(code, rx, 2)) for rx, label in MASS]
+    holes = [(label, where) for label, where in holes if where]
+    for label, where in holes:
+        rep.add("projet", "project.mass-assignment", "moyenne", f"Affectation de masse possible : {label}", ", ".join(where),
+                "Valider chaque corps de requête avec un schéma strict qui refuse les champs inconnus ($fillable, serializer avec fields explicites, zod.strict()).")
+    rows.append(("4. Schéma strict (affectation de masse)", BAD if holes else ASK,
+                 "motif dangereux trouvé : voir les constats" if holes else "aucun motif dangereux connu : montrer le schéma strict de chaque route"))
+
+    # 5. Payments.
+    if PAYMENTS.search(blob):
+        stripe = re.search(r"\"stripe\"|stripe/stripe-php|^[ \t]*stripe\b", blob, re.I | re.M)
+        unsigned = stripe and re.search(r"webhook", blob, re.I) and not STRIPE_SIGNATURE.search(blob)
+        price = first_lines(code, CLIENT_PRICE)
+        if unsigned:
+            rep.add("projet", "project.stripe-webhook-unsigned", "haute", "Webhook Stripe sans vérification de signature visible", "code serveur",
+                    "stripe.webhooks.constructEvent(corps brut, en-tête Stripe-Signature, secret du webhook) avant toute action.")
+        if price:
+            rep.add("projet", "project.client-price", "haute", "Un montant ou un prix semble venir de la requête du client", ", ".join(price),
+                    "Chercher le prix sur le serveur à partir de l'identifiant du produit, jamais depuis le navigateur.")
+        rows.append(("5. Paiements vérifiés côté serveur", BAD if unsigned or price else ASK,
+                     "voir les constats" if unsigned or price else "signature et prix côté serveur à prouver (Mobile Money : vérifier aussi la notification du fournisseur)"))
+    else:
+        rows.append(("5. Paiements vérifiés côté serveur", NA, "aucun paiement détecté"))
+
+    # 6. Rate limits.
+    limiter = RATE_LIMIT.search(blob)
+    if limiter:
+        rows.append(("6. Limites de débit", ASK, f"limite trouvée ({limiter.group(0)}) : vérifier qu'elle couvre connexion, inscription, mot de passe oublié et les API payantes"))
+    elif AUTH.search(blob):
+        rep.add("projet", "project.no-rate-limit", "moyenne", "Connexion ou inscription sans limite de débit visible", "code serveur",
+                "Limiter connexion, inscription, mot de passe oublié et chaque route qui appelle une API payante (et renvoyer 429).")
+        rows.append(("6. Limites de débit", BAD, "aucune limite trouvée : voir les constats"))
+    else:
+        rows.append(("6. Limites de débit", ASK, "pas de connexion vue : limiter au moins les routes qui appellent une API payante"))
+
+    # 7. The "user A against user B" test.
+    proof = [p for p, t in tests if OWNERSHIP_TEST.search(t)]
+    if not proof and not AUTH.search(blob):
+        rows.append(("7. Test « A contre B »", ASK, "pas de connexion vue : sans comptes, ce test est sans objet ; sinon l'écrire"))
+    elif proof:
+        rows.append(("7. Test « A contre B »", ASK, f"test probable : {', '.join(proof[:3])} ; le lancer et garder la sortie"))
+    else:
+        rep.add("projet", "project.no-ownership-test", "moyenne", "Aucun test où un utilisateur B essaie de lire, modifier ou supprimer les données de A",
+                "tests", "Écrire ce test : chaque tentative doit répondre 403 ou 404.")
+        rows.append(("7. Test « A contre B »", BAD, "aucun test trouvé"))
+    rep.checklists.append((cell(f"Checklist 2 — {root.name}", 120), rows))
+
+
+# ------------------------------------------------------------------------------------------------ GitHub Actions
+
+# Only the fields a stranger writes (titles, bodies, branch names, labels, commit messages, names), not numbers or SHAs.
+UNTRUSTED = re.compile(r"\$\{\{[ \t]*github\.(?:event\.(?:issue|pull_request|comment|review|review_comment|discussion|head_commit|commits|pages)"
+                       r"(?:\.[\w-]+|\[\d+\])*?\.(?:title|body|ref|label|message|name|email|page_name)|head_ref)[ \t]*\}\}")
+
+
+def injection_lines(text):
+    """Lines of `run:` scripts that paste text a stranger controls (titles, branch names…) into the shell."""
+    hits, run_indent = [], None
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        indent = len(line) - len(stripped)
+        if run_indent is not None and stripped and indent <= run_indent:
+            run_indent = None
+        m = re.match(r"-?\s*run\s*:\s*(.*)$", stripped)
+        if m:
+            run_indent = indent if m.group(1).strip() in ("|", ">", "|-", ">-", "|+", ">+", "") else None
+            if (u := UNTRUSTED.search(m.group(1))):
+                hits.append(u.group(0))
+        elif run_indent is not None and (u := UNTRUSTED.search(line)):
+            hits.append(u.group(0))
+    return hits
+
+
+def workflow_checks(root, rep):
+    folder = root / ".github" / "workflows"
+    if not folder.is_dir():
+        return
+    count = 0
+    for f in sorted(folder.glob("*.y*ml")):
+        try:
+            text = read_small(f, 1_000_000).decode("utf-8", "replace")
+        except (OSError, ValueError):
+            continue
+        count += 1
+        where = rel(f, root)
+        unpinned = [m.group(1) for m in re.finditer(r"(?m)^[ \t]*(?:-[ \t]*)?uses:[ \t]*['\"]?([^\s'\"#]+@[^\s'\"#]+)", text)
+                    if not re.search(r"@[0-9a-f]{40}$", m.group(1)) and not m.group(1).startswith(("./", "docker://"))]
+        if unpinned:
+            rep.add("ci", "ci.unpinned-action", "moyenne", f"{len(unpinned)} action(s) épinglée(s) par étiquette et non par commit : {', '.join(unpinned[:3])}", where,
+                    "Épingler chaque action sur son SHA complet, avec la version en commentaire (Dependabot les met à jour).")
+        if not re.search(r"(?m)^permissions\s*:", text):
+            rep.add("ci", "ci.no-permissions", "basse", "Pas de `permissions:` en tête : le jeton du workflow garde les droits par défaut", where,
+                    "Ajouter `permissions:` puis `contents: read` en tête, et élargir seulement dans le job qui en a besoin.")
+        if re.search(r"permissions\s*:\s*write-all", text):
+            rep.add("ci", "ci.write-all", "moyenne", "`permissions: write-all` : le jeton peut tout modifier", where, "Donner seulement les droits nécessaires.")
+        if "pull_request_target" in text:
+            checkout_pr = bool(re.search(r"github\.event\.pull_request\.head\.(?:sha|ref)|github\.head_ref", text))
+            rep.add("ci", "ci.pull-request-target", "haute" if checkout_pr else "info",
+                    "pull_request_target qui récupère le code de la PR : une PR venue d'ailleurs peut lire les secrets" if checkout_pr
+                    else "pull_request_target : ne jamais récupérer ni lancer le code de la PR dans ce workflow", where,
+                    "Utiliser `pull_request`, ou séparer : un workflow sans secrets pour le code, un autre pour les droits.")
+        inj = injection_lines(text)
+        if inj:
+            rep.add("ci", "ci.script-injection", "haute", f"Texte contrôlé par un tiers collé dans un script ({inj[0]})", where,
+                    "Passer la valeur par `env:` (TITLE: ${{ github.event… }}) puis utiliser \"$TITLE\" dans le script.")
+        # echo of a secret, line by line; a secret piped to a tool or redirected to a file (base64 -d > key.json) is the usual way.
+        if any(re.search(r"\becho\b", line) and (m := re.search(r"\$\{\{[ \t]*secrets\.[^}]*\}\}", line)) and not re.search(r"[|>]", line[m.end():])
+               for line in text.splitlines()):
+            rep.add("ci", "ci.secret-echo", "haute", "Un secret est écrit dans le journal du workflow (echo)", where,
+                    "Ne jamais afficher un secret : GitHub ne masque que la valeur exacte, pas ses transformations.")
+    if count:
+        rep.tools["workflows"] = f"{count} workflow(s) GitHub Actions relu(s)"
 
 
 # ---------------------------------------------------------------------------------------------------------- mobile
@@ -1595,6 +1942,90 @@ def self_test():
     check(rows["4"].startswith("✅") and rows["10"].startswith("➖") and rows["3"].startswith("❔") and rows["9"].startswith("❔"),
           f"checklist 1: antivirus note, Lighthouse not run, JavaScript not read ({rows['4']}, {rows['10']}, {rows['3']}, {rows['9']})")
     check(compare({"findings": [{"id": "x"}, "junk"]}, Report())["fixed"] == ["x — None"], "comparison tolerates an incomplete history file")
+    # 7. Checklist 2 on small projects: a hole is "À corriger", a hint is "À vérifier", never "OK" for points 2 to 7.
+    with tempfile.TemporaryDirectory() as tmp:
+        d = pathlib.Path(tmp)
+        (d / "package.json").write_text('{"dependencies": {"express": "5.0.0", "stripe": "17.0.0"}}', encoding="utf-8")
+        (d / "server.js").write_text("app.post('/login', login);\napp.post('/webhook', (req, res) => handle(req.body));\n"
+                                     "const userId = req.body.userId;\nOrder.create(req.body);\nstripe.charges.create({ amount: req.body.amount });\n"
+                                     "const key = process.env.NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY;\n", encoding="utf-8")
+        (d / "migrations").mkdir()
+        (d / "migrations" / "001.sql").write_text("create table profiles (id uuid);\ncreate table todos (id uuid);\n"
+                                                  "alter table profiles enable row level security;\n", encoding="utf-8")
+        r = Report()
+        r.tools["gitleaks"] = TOOLS["gitleaks"]["version"] + ", tout l'historique git"
+        checklist2(d, r)
+        rows = {pt.split(".")[0]: s for pt, s, _ in r.checklists[0][1]}
+        check(all(rows[k].startswith("⚠") for k in "1234567"), f"checklist 2: every hole of the fixture project is found ({rows})")
+        for i in ("project.public-env-secret", "project.user-id-from-request", "project.rls-missing", "project.mass-assignment",
+                  "project.stripe-webhook-unsigned", "project.client-price", "project.no-rate-limit", "project.no-ownership-test"):
+            check(i in r.ids(), f"checklist 2: {i}")
+        (d / "server.js").write_text("const limiter = require('express-rate-limit');\napp.post('/login', limiter, login);\n"
+                                     "stripe.webhooks.constructEvent(raw, sig, secret);\n", encoding="utf-8")
+        (d / "migrations" / "002.sql").write_text("alter table todos enable row level security;\n", encoding="utf-8")
+        (d / "tests").mkdir()
+        (d / "tests" / "ownership.test.js").write_text("test('user B cannot read the todo of user A', async () => { expect(res.status).toBe(404) })",
+                                                       encoding="utf-8")
+        r = Report()
+        r.tools["gitleaks"] = TOOLS["gitleaks"]["version"] + ", tout l'historique git"
+        checklist2(d, r)
+        rows = {pt.split(".")[0]: s for pt, s, _ in r.checklists[0][1]}
+        check(rows["1"].startswith("✅") and all(rows[k].startswith("❔") for k in "234567"),
+              f"checklist 2: with the protections in place, points 2 to 7 stay 'À vérifier', never 'OK' ({rows})")
+    with tempfile.TemporaryDirectory() as tmp:
+        d = pathlib.Path(tmp)
+        (d / "sort.py").write_text("def bubble(a):\n    return sorted(a)\n", encoding="utf-8")
+        r = Report()
+        checklist2(d, r)
+        check(all(s.startswith("➖") for _, s, _ in r.checklists[0][1][1:]), "checklist 2: a library without a server has nothing to prove")
+        (d / "pubspec.yaml").write_text("dependencies:\n  cloud_firestore: ^5.0.0\n", encoding="utf-8")
+        r = Report()
+        checklist2(d, r)
+        check(all(s.startswith("❔") for _, s, _ in r.checklists[0][1][1:]), "checklist 2: an app on Firebase must prove its rules")
+    # 8. GitHub Actions workflows.
+    with tempfile.TemporaryDirectory() as tmp:
+        d = pathlib.Path(tmp)
+        (d / ".github" / "workflows").mkdir(parents=True)
+        (d / ".github" / "workflows" / "bad.yml").write_text(
+            "on: pull_request_target\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n"
+            "          ref: ${{ github.event.pull_request.head.sha }}\n      - run: |\n          echo \"${{ github.event.pull_request.title }}\"\n"
+            "      - run: echo ${{ secrets.DEPLOY_TOKEN }}\n", encoding="utf-8")
+        (d / ".github" / "workflows" / "good.yml").write_text(
+            "on: push\npermissions:\n  contents: read\njobs:\n  x:\n    runs-on: ubuntu-latest\n    env:\n      TITLE: ${{ github.event.head_commit.message }}\n"
+            "    steps:\n      - uses: actions/checkout@" + "a" * 40 + " # v5\n      - run: echo \"$TITLE\"\n", encoding="utf-8")
+        r = Report()
+        workflow_checks(d, r)
+        for i in ("ci.unpinned-action", "ci.no-permissions", "ci.pull-request-target", "ci.script-injection", "ci.secret-echo"):
+            check(any(f.id == i and f.where.endswith("bad.yml") for f in r.findings), f"workflows: {i}")
+        check(not any(f.where.endswith("good.yml") for f in r.findings), "workflows: a pinned workflow that passes text through env is clean")
+    # 8b. Crafted inputs stay fast, and the usual safe patterns are not flagged.
+    with tempfile.TemporaryDirectory() as tmp:
+        d = pathlib.Path(tmp)
+        (d / ".github" / "workflows").mkdir(parents=True)
+        (d / ".github" / "workflows" / "crafted.yml").write_text("\n" * 200_000 + " " * 50_000 + "uses", encoding="utf-8")
+        (d / ".github" / "workflows" / "usual.yml").write_text(
+            "on: pull_request\npermissions:\n  contents: read\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - run: echo \"${{ secrets.GOOGLE_SERVICES }}\" | base64 -d > android/app/google-services.json\n"
+            "      - run: echo \"PR ${{ github.event.pull_request.number }} at ${{ github.event.pull_request.head.sha }}\"\n", encoding="utf-8")
+        (d / "requirements.txt").write_text("\n" * 200_000 + " " * 50_000 + "x", encoding="utf-8")
+        (d / "app.py").write_text("\n" * 200_000 + " " * 50_000 + "x", encoding="utf-8")
+        (d / "db.sql").write_text('create table "public"."profiles" (id uuid);\nalter table "public"."profiles" enable row level security;\n'
+                                  "-- supabase\n", encoding="utf-8")
+        r = Report()
+        t0 = time.monotonic()
+        workflow_checks(d, r)
+        checklist2(d, r)
+        check(time.monotonic() - t0 < 5, f"crafted workflow and code files are read quickly ({time.monotonic() - t0:.1f} s)")
+        check(not any(f.where.endswith("usual.yml") for f in r.findings), "a secret piped to a file and PR numbers or SHAs are not flagged")
+        check("project.rls-missing" not in r.ids(), "Supabase tables with a quoted schema are matched with their RLS")
+    # 9. The HTML report escapes everything and runs nothing.
+    r = Report()
+    r.targets.append("https://x.test/<script>alert(1)</script>")
+    r.add("web", "web.csp", "moyenne", "<img src=x onerror=alert(1)>", "<script>alert(2)</script>", "fix")
+    r.checklists.append(("Checklist 1 — <b>x</b>", [("1. <i>p</i>", "✅ OK", "<svg onload=alert(3)>")]))
+    page = html_report(r)
+    check("<script" not in page and "onerror=" not in page.replace("onerror=alert(1)&gt;", "") and "&lt;img src=x" in page
+          and "default-src 'none'" in page, "HTML report: every text is escaped and the page may load nothing")
     print(f"\n{'OK' if not fails else 'ÉCHEC'} : {len(fails)} échec(s).")
     return 1 if fails else 0
 
@@ -1707,6 +2138,7 @@ def main(argv=None):
     common.add_argument("--max-pages", type=int, default=20, help="pages crawled per site")
     common.add_argument("--external", action="store_true", help="also check links to other sites")
     common.add_argument("--lighthouse", action="store_true", help="also run Lighthouse (Node.js and Chrome needed)")
+    common.add_argument("--open", action="store_true", help="open the HTML report in the browser")
     ap = argparse.ArgumentParser(prog="kit.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("auto", parents=[common], help="detect and run everything that applies")
@@ -1721,6 +2153,9 @@ def main(argv=None):
     if args.cmd == "setup":
         setup(args.semgrep)
         return 0
+    hidden = [i for i in args.ignore if touches_secrets(i)]
+    if hidden:
+        ap.error(f"un secret ne s'écarte pas, il se révoque : {', '.join(hidden)}")
     rep = Report({i: "--ignore (ligne de commande)" for i in args.ignore})
     out = pathlib.Path(args.out).resolve() if args.out else None
     root = pathlib.Path(getattr(args, "path", ".")).resolve()
@@ -1736,12 +2171,15 @@ def main(argv=None):
             from_config = [u for u in config_urls(cfg, rep) if u not in urls]
         if args.cmd in ("auto", "scan"):
             scan(root, rep)
+            workflow_checks(root, rep)
         if args.cmd == "mobile" or (args.cmd == "auto" and is_mobile(root)):
             mobile(root, rep)
     for url in urls:
         web(url, rep, args.max_pages, args.external, lighthouse)
     for url in from_config:  # from a file of the repository: every request re-checks that the address is still public
         web(url, rep, args.max_pages, args.external, lighthouse, client=Web(public_only=True))
+    if args.cmd in ("auto", "scan"):
+        checklist2(root, rep)  # last: point 1 also counts the secrets found in the sites' JavaScript and the app
     out = out or default_out(rep.targets, args.cmd)
     previous = previous_report(out)
     if previous:
@@ -1749,13 +2187,18 @@ def main(argv=None):
     md = rep.markdown()
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(md, encoding="utf-8")
-    if not args.out:  # history for the next comparison, in the default folder only (--out is the caller's own place)
+    page = None
+    if not args.out:  # HTML and history in the kit's own folder only: --out is the caller's place, nothing else is written there
+        page = out.with_suffix(".html")
+        page.write_text(html_report(rep), encoding="utf-8")
         out.with_suffix(".json").write_text(json.dumps(rep.to_json(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if args.json:
         print(json.dumps(rep.to_json(), indent=2, ensure_ascii=False))
     else:
         print(md)
-        print(f"Rapport écrit dans {out}")
+        print(f"Rapport écrit dans {out}" + (f"\nVersion à lire dans le navigateur : {page}" if page else ""))
+    if args.open and page:
+        webbrowser.open(page.as_uri())
     if args.out and is_git(out.parent):
         print("Attention : ce rapport est dans un dépôt git. Ne le commitez pas si le dépôt est public (il donne des emplacements).",
               file=sys.stderr)

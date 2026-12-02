@@ -58,6 +58,8 @@ Il vérifie notamment :
 - robots.txt, sitemap, vraie page 404, icônes, liens et images cassés, poids des images ;
 - liens vers la politique de confidentialité et les mentions légales, traceurs sans bandeau cookies, mesure d'audience, security.txt.
 
+Avec `--lighthouse`, Lighthouse complète aussi les points 5 (cookies tiers), 8 (texte alternatif), 9 (livraison des images) et 12 (taille des boutons sur téléphone) de la checklist 1.
+
 Le rapport contient un tableau **Checklist 1**, avec les 19 points de ta checklist « site prêt à livrer » :
 - ✅ OK
 - ⚠️ À corriger
@@ -78,7 +80,13 @@ Il cherche :
 - les secrets dans **tout l'historique git** ;
 - les dépendances qui ont une faille connue ;
 - les erreurs dangereuses dans le code (avec Semgrep, s'il est installé) ;
+- les failles des workflows GitHub Actions : actions non épinglées, droits trop larges, `pull_request_target`, texte d'une PR collé dans un script, secret affiché ;
 - la configuration de l'app mobile, si le projet en contient une.
+
+Il ajoute aussi un tableau **Checklist 2**, avec les 7 points de ta checklist « sécurité avant livraison » : secrets, propriétaire de chaque ressource, règles d'accès à la base (RLS), schéma strict, paiements, limites de débit, test « A contre B ». Seul le point 1 peut être ✅, parce que gitleaks le prouve. Les points 2 à 7 ne se prouvent que par des tests :
+- le kit les marque ⚠️ s'il voit un trou, par exemple un identifiant d'utilisateur lu dans la requête, `$guarded = []`, une table sans RLS, un webhook Stripe sans signature ou un prix venu du navigateur ;
+- ❔ s'il voit seulement un indice ;
+- ➖ si le projet n'a ni serveur ni base de données.
 
 ### Une app mobile seule
 
@@ -106,6 +114,12 @@ Le kit vérifie alors le code, l'app s'il y en a une, et les sites listés dans 
 ## 3. Lire le rapport
 
 Le rapport s'affiche à l'écran et il est enregistré dans `C:\Users\<toi>\.security-kit\reports\`, en dehors de tes projets. Comme ça, le détail d'une faille n'est jamais commité par erreur dans un dépôt public.
+
+**Version à lire dans le navigateur** : chaque rapport existe aussi en page HTML (couleurs par gravité, tableaux des checklists). Ajoute `--open` pour qu'elle s'ouvre toute seule :
+
+```powershell
+kit web https://ton-site.com --lighthouse --open
+```
 
 Il contient, dans l'ordre :
 
