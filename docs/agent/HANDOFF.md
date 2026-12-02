@@ -19,7 +19,7 @@ Last update: 2026-12-02.
 
 - `v1.1.1` released 2026-12-02 (owner's OK « oui »): the Next.js false positive is fixed. The three mobile projects and `sites.yml` pin it, all green.
 - `v1.2.0` released 2026-12-02 (owner's OK « oui »). The three mobile projects and `sites.yml` pin it, all green.
-- On `stg`, not released: kit 1.3.0 (decision D-008). `scan.yml` and `web.yml` pin `kit.py` `a84c82b`. To release as `v1.3.0` (owner's OK needed):
+- On `stg`, not released: kit 1.3.0 (decision D-008). `scan.yml` and `web.yml` pin `kit.py` `13c6ea7`. To release as `v1.3.0` (owner's OK needed):
   1. fast-forward `main`;
   2. tag `v1.3.0`;
   3. pin `sites.yml` and the three mobile projects to it.
