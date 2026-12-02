@@ -41,8 +41,8 @@ jobs:
       SEMGREP_EXCLUDE: ${{ inputs.semgrep-exclude-rules }}
       # kit.py of this repository, fetched at this commit and checked (`git show <commit>:kit.py | sha256sum`).
       # Update both when kit.py changes, in a commit after the one that changes kit.py.
-      KIT_COMMIT: 33571cb2f26f1b9a64dd105bcaf30bd1bdbdd9e2
-      KIT_SHA256: ba78b096fddf33a2ed3ec99fc0af9a409b68f3f50ad35fa0ad247a4cea2c25e1
+      KIT_COMMIT: a84c82b7bb7df48a09e829140f9df1968cc643c8
+      KIT_SHA256: 7187975f494158e9b469115356c7e3bc6f05fb2ed3b7af8930ef7e91b7fbbecf
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

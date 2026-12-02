@@ -35,8 +35,8 @@ jobs:
     timeout-minutes: 40
     env:
       # kit.py of this repository, fetched at this commit and checked (`git show <commit>:kit.py | sha256sum`).
-      KIT_COMMIT: 33571cb2f26f1b9a64dd105bcaf30bd1bdbdd9e2
-      KIT_SHA256: ba78b096fddf33a2ed3ec99fc0af9a409b68f3f50ad35fa0ad247a4cea2c25e1
+      KIT_COMMIT: a84c82b7bb7df48a09e829140f9df1968cc643c8
+      KIT_SHA256: 7187975f494158e9b469115356c7e3bc6f05fb2ed3b7af8930ef7e91b7fbbecf
       URLS: ${{ inputs.urls }}
       FAIL_ON: ${{ inputs.fail-on }}
       MAX_PAGES: ${{ inputs.max-pages }}
