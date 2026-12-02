@@ -39,6 +39,10 @@ jobs:
       SEMGREP_IMAGE: semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062
       SEMGREP_CONFIG: ${{ inputs.semgrep-config }}
       SEMGREP_EXCLUDE: ${{ inputs.semgrep-exclude-rules }}
+      # kit.py of this repository, fetched at this commit and checked (`git show <commit>:kit.py | sha256sum`).
+      # Update both when kit.py changes, in a commit after the one that changes kit.py.
+      KIT_COMMIT: 1eeea865880ebea2562c698054048a4515292837
+      KIT_SHA256: 1688a1d07cd96d459eb024c175b35cdc1cec7e3c01c533d728810b9dc88b7648
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,6 +90,15 @@ jobs:
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/out:/out" -w /src "$SEMGREP_IMAGE" \
             semgrep scan --metrics=off "${args[@]}" --json --output /out/semgrep.json --quiet
 
+      - name: Mobile app configuration (kit.py at a pinned commit, SHA-256 checked)
+        id: mobile
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kit.py" "https://raw.githubusercontent.com/ApollonASM8977/security-kit/${KIT_COMMIT}/kit.py"
+          echo "${KIT_SHA256}  $RUNNER_TEMP/kit.py" | sha256sum -c -
+          python3 -I "$RUNNER_TEMP/kit.py" mobile . --json --fail-on never --out "$RUNNER_TEMP/out/mobile.md" > "$RUNNER_TEMP/out/mobile.json"
+
       - name: Is this repository private?
         id: visibility
         env:
@@ -103,6 +116,7 @@ jobs:
           OSV_OUTCOME: ${{ steps.osv.outcome }}
           OSV_CODE: ${{ steps.osv.outputs.code }}
           SEMGREP_OUTCOME: ${{ steps.semgrep.outcome }}
+          MOBILE_OUTCOME: ${{ steps.mobile.outcome }}
           REPO: ${{ github.repository }}
           REF: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
@@ -133,7 +147,7 @@ jobs:
                   return "inconnue"
               return "critique" if x >= 9 else "haute" if x >= 7 else "moyenne" if x >= 4 else "basse"
 
-          ok = {k: env.get(k + "_OUTCOME") == "success" for k in ("GITLEAKS", "OSV", "SEMGREP")}
+          ok = {k: env.get(k + "_OUTCOME") == "success" for k in ("GITLEAKS", "OSV", "SEMGREP", "MOBILE")}
 
           leaks = load("gitleaks.json") or []
 
@@ -162,6 +176,11 @@ jobs:
                    "sev": str(r.get("extra", {}).get("severity", "")).lower(), "msg": r.get("extra", {}).get("message", "")}
                   for r in sg.get("results", [])]
 
+          mob = load("mobile.json") or {}
+          mobile = [{"sev": f.get("sev"), "id": f.get("id"), "title": f.get("title"), "where": f.get("where"), "fix": f.get("fix")}
+                    for f in mob.get("findings", [])]
+          has_app = bool(mob) and not any("aucun projet Android" in p for p in mob.get("passed", []))
+
           def by(items):
               d = {}
               for i in items:
@@ -174,12 +193,15 @@ jobs:
           now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
           counts = {
               "repo": env["REPO"], "ref": env["REF"], "sha": env["SHA"], "event": env["EVENT"], "date": now, "private": private,
-              "tools": {"gitleaks": env.get("GITLEAKS_OUTCOME"), "osv-scanner": env.get("OSV_OUTCOME"), "semgrep": env.get("SEMGREP_OUTCOME")},
-              "versions": {"gitleaks": env["GITLEAKS_VERSION"], "osv-scanner": env["OSV_VERSION"], "semgrep": env["SEMGREP_VERSION"]},
+              "tools": {"gitleaks": env.get("GITLEAKS_OUTCOME"), "osv-scanner": env.get("OSV_OUTCOME"), "semgrep": env.get("SEMGREP_OUTCOME"),
+                        "mobile": env.get("MOBILE_OUTCOME")},
+              "versions": {"gitleaks": env["GITLEAKS_VERSION"], "osv-scanner": env["OSV_VERSION"], "semgrep": env["SEMGREP_VERSION"],
+                           "kit": env["KIT_COMMIT"][:7]},
               "secrets": len(leaks) if ok["GITLEAKS"] else None,
               "dependencies": {"total": len(deps), **by(deps)} if ok["OSV"] else None,
               "dependency_files": env.get("OSV_CODE") != "128",
               "code": {"total": len(code), **by(code)} if ok["SEMGREP"] else None,
+              "mobile": {"total": len(mobile), "app": has_app, **by(mobile)} if ok["MOBILE"] else None,
           }
 
           def line(n, none, unit):
@@ -198,6 +220,9 @@ jobs:
               f"| Dépendances vulnérables (OSV-Scanner) | {'aucun fichier de dépendances' if dep_n == 0 and not counts['dependency_files'] else line(dep_n, 'aucune', 'vulnérabilité(s)')}"
               f"{' : ' + spread(by(deps)) if dep_n else ''} |",
               f"| Code (Semgrep) | {line(code_n, 'aucun constat', 'constat(s)')}{' : ' + spread(by(code)) if code_n else ''} |",
+              f"| Configuration des apps mobiles (kit.py {env['KIT_COMMIT'][:7]}) | "
+              + ("ERREUR (outil en échec, voir le journal)" if not ok["MOBILE"] else "aucune app Android ou iOS" if not has_app
+                 else line(len(mobile), "aucun constat", "constat(s)") + (" : " + spread(by(mobile)) if mobile else "")) + " |",
           ]
 
           details = []
@@ -220,10 +245,16 @@ jobs:
               details += [f"| {c['sev']} | {cell(c['rule'], 90)} | " + ("emplacement masqué (dépôt public) | - |" if not private and "secret" in str(c["rule"]).lower()
                           else f"`{cell(c['file'])}:{c['line']}` | {cell(c['msg'])} |") for c in code]
 
+          if mobile:
+              order = ["critique", "haute", "moyenne", "basse", "info"]
+              details += ["", "## Apps mobiles", "", "| Gravité | Contrôle | Emplacement | Que faire |", "|---|---|---|---|"]
+              details += [f"| {m['sev']} | {cell(m['title'], 110)} (`{cell(m['id'], 60)}`) | `{cell(m['where'])}` | {cell(m['fix'], 140)} |"
+                          for m in sorted(mobile, key=lambda m: order.index(m["sev"]) if m["sev"] in order else len(order))]
+
           title = ["# Rapport de sécurité automatique", ""]
           (out / "report.md").write_text("\n".join(title + table + details) + "\n", encoding="utf-8")
           (out / "counts.json").write_text(json.dumps(counts, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-          summary = title + table + (details if private else ["", "Dépôt public : le détail des dépendances et du code est dans le fichier joint `security-report`."])
+          summary = title + table + (details if private else ["", "Dépôt public : le détail des dépendances, du code et des apps mobiles est dans le fichier joint `security-report`."])
           with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
               f.write("\n".join(summary) + "\n")
           with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
@@ -241,6 +272,7 @@ jobs:
             ${{ runner.temp }}/out/counts.json
             ${{ runner.temp }}/out/osv.json
             ${{ runner.temp }}/out/semgrep.json
+            ${{ runner.temp }}/out/mobile.json
           retention-days: 30
           if-no-files-found: warn
 
@@ -249,9 +281,9 @@ jobs:
         env:
           SECRETS: ${{ steps.report.outputs.secrets }}
           FAIL_ON_SECRETS: ${{ inputs.fail-on-secrets }}
-          TOOLS: ${{ steps.gitleaks.outcome }} ${{ steps.osv.outcome }} ${{ steps.semgrep.outcome }}
+          TOOLS: ${{ steps.gitleaks.outcome }} ${{ steps.osv.outcome }} ${{ steps.semgrep.outcome }} ${{ steps.mobile.outcome }}
         run: |
-          for t in $TOOLS; do [ "$t" = success ] || { echo "::error::A scanner failed (gitleaks osv semgrep: $TOOLS)."; exit 1; }; done
+          for t in $TOOLS; do [ "$t" = success ] || { echo "::error::A scanner failed (gitleaks osv semgrep mobile: $TOOLS)."; exit 1; }; done
           if [ "$FAIL_ON_SECRETS" = true ] && [ "$SECRETS" != 0 ]; then
             echo "::error::gitleaks found secret(s): $SECRETS. Revoke them, then remove them (see the report)."
             exit 1

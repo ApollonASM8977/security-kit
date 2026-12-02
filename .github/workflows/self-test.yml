@@ -33,7 +33,35 @@ jobs:
           jq -e '.secrets == 1' counts.json
           jq -e '[.results[].packages[] | select(.package.name == "lodash")] | length == 1' osv.json
           jq -e '[.results[] | select(.path == "selftest-fixture/app.py")] | length >= 1' semgrep.json
+          jq -e '.mobile.app == true and .mobile.total >= 10' counts.json
+          jq -e '[.findings[] | select(.id == "mobile.debug-signing")] | length == 1' mobile.json
           if grep -q 'settings.py' report.md; then echo "::error::the location of a secret is written in a public report"; exit 1; fi
+
+  # web.yml on the owner's own portfolio (passive: GET and HEAD only). This repository is public, so the check below
+  # proves that the summary and the artifact hold counts only.
+  web:
+    uses: ./.github/workflows/web.yml
+    with:
+      urls: https://apollon-portfolio.vercel.app
+      fail-on: never
+
+  web-check:
+    needs: web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: website-report
+      - name: The site was checked and a public repository publishes counts only
+        run: |
+          set -euo pipefail
+          cat web.json
+          jq -e '.targets == ["https://apollon-portfolio.vercel.app"] and (.counts | has("haute"))' web.json
+          jq -e 'has("findings") | not' web.json
+          jq -e '[.tools[] | select(startswith("ERREUR"))] | length == 0' web.json
+          jq -e '.tools | has("lighthouse")' web.json
+          if [ -e web.md ]; then echo "::error::a public repository published the detailed report of a live site"; exit 1; fi
 
   # kit.py, the owner's local command, on the three systems the owner uses: its own self-test, then a real scan of this
   # repository with the pinned tools downloaded and SHA-256 checked for that system.

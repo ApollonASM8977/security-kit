@@ -27,6 +27,7 @@ Python 3.9 or later, nothing to install: the scanners are downloaded on first us
 | Secrets in the whole git history | [gitleaks](https://github.com/gitleaks/gitleaks) (MIT), values redacted | 8.30.1, SHA-256 checked |
 | Vulnerable dependencies (npm, Composer, pip, pub, Cargo, Gradle…) | [OSV-Scanner](https://github.com/google/osv-scanner) (Apache-2.0) | 2.7.1, SHA-256 checked |
 | Code | [Semgrep Community Edition](https://github.com/semgrep/semgrep) (LGPL-2.1), rules `p/default`, `--metrics=off` | 1.187.0, image digest |
+| Mobile app configuration (Android, iOS, Capacitor), when the repository holds an app | `kit.py mobile` of this repository | fetched at a pinned commit, SHA-256 checked |
 
 Semgrep skips `test/` and `tests/` folders by default (its built-in ignore list).
 
@@ -53,6 +54,29 @@ jobs:
 ```
 
 Optional inputs: `fail-on-secrets` (default `true`), `semgrep-config` (default `p/default`), `semgrep-exclude-rules` (rule ids, separated by spaces).
+
+## Check live sites every week (`.github/workflows/web.yml`)
+
+`kit.py web` from a GitHub runner, on a schedule: only for sites you own or may test. Call it from a **private** repository: there the summary and the `website-report` artifact give the details. Called from a public repository, they give counts only.
+
+```yaml
+name: Live sites
+on:
+  schedule:
+    - cron: "17 5 * * 1" # Mondays
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sites:
+    uses: ApollonASM8977/security-kit/.github/workflows/web.yml@<full commit SHA> # <tag>
+    with:
+      urls: >-
+        https://example.org
+        https://www.example.net
+```
+
+Optional inputs: `lighthouse` (default `true`), `max-pages` (default `20`), `fail-on` (default `haute`: a red run, and so an e-mail, when a site has a finding at that level or the check cannot run).
 
 ## False positives (prove it first, then write why)
 

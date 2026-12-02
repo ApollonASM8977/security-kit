@@ -1,0 +1,128 @@
+# Reusable check of live websites with kit.py web: GET and HEAD only, never another host, no form sent.
+#   HTTPS and HSTS, certificate expiry, security headers, cookies, exposed files, robots.txt, sitemap, real 404, icons,
+#   broken links, and Lighthouse (performance, accessibility, best practices, SEO) from a GitHub runner.
+# Only for sites the caller owns or is authorised to test. Called from a private repository, the run summary and the
+# artifact hold the details; from a public one they hold counts only (the list of a live site's flaws would help an
+# attacker). Fails when a finding reaches `fail-on` or when the check could not run, so the owner gets an e-mail.
+name: Website check
+
+on:
+  workflow_call:
+    inputs:
+      urls:
+        description: Sites to check (owned or authorised), separated by spaces or new lines.
+        type: string
+        required: true
+      lighthouse:
+        description: Also run Lighthouse (mobile).
+        type: boolean
+        default: true
+      max-pages:
+        description: Pages crawled per site.
+        type: number
+        default: 20
+      fail-on:
+        description: Lowest level that fails the run (critique, haute, moyenne, basse, info, never).
+        type: string
+        default: haute
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      # kit.py of this repository, fetched at this commit and checked (`git show <commit>:kit.py | sha256sum`).
+      KIT_COMMIT: 1eeea865880ebea2562c698054048a4515292837
+      KIT_SHA256: 1688a1d07cd96d459eb024c175b35cdc1cec7e3c01c533d728810b9dc88b7648
+      URLS: ${{ inputs.urls }}
+      FAIL_ON: ${{ inputs.fail-on }}
+      MAX_PAGES: ${{ inputs.max-pages }}
+      LIGHTHOUSE: ${{ inputs.lighthouse }}
+    steps:
+      - name: Get kit.py (pinned commit, SHA-256 checked)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kit.py" "https://raw.githubusercontent.com/ApollonASM8977/security-kit/${KIT_COMMIT}/kit.py"
+          echo "${KIT_SHA256}  $RUNNER_TEMP/kit.py" | sha256sum -c -
+
+      - name: Is the calling repository private?
+        id: visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        # Unknown counts as public: the safe side.
+        run: echo "private=$(gh api "repos/$REPO" --jq .private 2>/dev/null || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Check the sites (GET and HEAD only)
+        id: web
+        continue-on-error: true
+        run: |
+          set +e # the exit code is the result: 0 nothing at the threshold, 1 findings, 2 a step failed
+          read -ra urls <<< "$(echo "$URLS" | tr '\n' ' ')"
+          args=(--max-pages "$MAX_PAGES" --fail-on "$FAIL_ON" --json --out "$RUNNER_TEMP/out/web.md")
+          [ "$LIGHTHOUSE" = true ] && args+=(--lighthouse)
+          python3 -I "$RUNNER_TEMP/kit.py" web "${urls[@]}" "${args[@]}" > "$RUNNER_TEMP/out/web.json"
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit "$code"
+
+      - name: Write the report
+        if: always()
+        env:
+          PRIVATE: ${{ steps.visibility.outputs.private }}
+          CODE: ${{ steps.web.outputs.code }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, pathlib
+          out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "out"
+          private = os.environ.get("PRIVATE") == "true"
+          try:
+              data = json.loads((out / "web.json").read_text(encoding="utf-8"))
+          except (OSError, ValueError):
+              data = None
+          lines = ["# Contrôle des sites en ligne (security-kit)", ""]
+          if data is None:
+              lines.append("ERREUR : le contrôle n'a pas pu tourner (voir le journal).")
+          else:
+              c = data["counts"]
+              lines += [f"Sites : {', '.join(f'`{t}`' for t in data['targets'])}. kit.py {os.environ['KIT_COMMIT'][:7]}, seuil d'échec : {os.environ['FAIL_ON']}.", "",
+                        "| Gravité | Nombre |", "|---|---|"] + [f"| {k} | {v} |" for k, v in c.items()]
+              errors = [f"{k} : {v}" for k, v in data["tools"].items() if str(v).startswith("ERREUR")]
+              if errors:
+                  lines += ["", "Étapes en échec : " + " ; ".join(errors)]
+              if private:
+                  lines += ["", (out / "web.md").read_text(encoding="utf-8")]
+              else:
+                  lines += ["", "Dépôt public : seulement les nombres. Le détail d'un site en ligne n'est jamais publié ;"
+                            " lancer `python kit.py web <adresse>` sur votre PC pour le voir."]
+                  public = {"targets": data["targets"], "counts": c, "tools": data["tools"]}
+                  (out / "web.json").write_text(json.dumps(public, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                  (out / "web.md").unlink(missing_ok=True)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+          PY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: website-report
+          path: |
+            ${{ runner.temp }}/out/web.json
+            ${{ runner.temp }}/out/web.md
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Fail when a site has a finding at the threshold or the check could not run
+        if: always()
+        env:
+          CODE: ${{ steps.web.outputs.code }}
+        run: |
+          case "$CODE" in
+            0) echo "No finding at or above '$FAIL_ON'." ;;
+            1) echo "::error::Finding(s) at or above '$FAIL_ON' on a live site: see the report."; exit 1 ;;
+            *) echo "::error::The website check could not run completely (code '${CODE}'): see the log."; exit 1 ;;
+          esac

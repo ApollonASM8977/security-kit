@@ -109,7 +109,9 @@ def scan_line(scan):
 
     deps = None if c["dependencies"] is None else c["dependencies"]["total"]
     code = None if c["code"] is None else c["code"]["total"]
-    return (f"{n(c['secrets'], 'secret(s)')}, {n(deps, 'dépendance(s) vulnérable(s)')}, {n(code, 'constat(s) de code')} "
+    mob = c.get("mobile", {})  # absent before kit v1.1.0
+    mobile = "" if mob == {} or (mob and not mob.get("app")) else f", {n(None if mob is None else mob['total'], 'constat(s) mobile(s)')}"
+    return (f"{n(c['secrets'], 'secret(s)')}, {n(deps, 'dépendance(s) vulnérable(s)')}, {n(code, 'constat(s) de code')}{mobile} "
             f"({scan['conclusion'] or scan['status']}, `{c['ref']}` `{c['sha'][:7]}`, le {when}) : {scan['url']}")
 
 

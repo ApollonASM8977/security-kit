@@ -17,3 +17,5 @@
   - A public repository's report holds counts only (the location of a secret, or the list of open flaws of a live site, would help an attacker). `kit.py` writes its reports outside every repository by default for the same reason.
   - `kit.py web` only sends GET and HEAD (the self-test proves it) and is run only on the owner's sites or authorised targets.
   - A tool pinned in `kit.py` (`TOOLS`) and in `scan.yml` must have the same version: update both together.
+  - `scan.yml` and `web.yml` fetch `kit.py` at `KIT_COMMIT` and check `KIT_SHA256`. After a change to `kit.py`, commit it first, then set both values in both workflows (`git show <commit>:kit.py | sha256sum`) in the next commit.
+  - `web.yml` is called only from a private repository for the owner's sites (`agents-rules`, `sites.yml`); the kit's own self-test calls it on the owner's portfolio and proves that a public caller publishes counts only.
