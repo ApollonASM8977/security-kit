@@ -1166,16 +1166,23 @@ def run_lighthouse(url, rep):
         cmd = [node, str(npx_cli)]
     with tempfile.TemporaryDirectory() as tmp:
         out = pathlib.Path(tmp) / "lh.json"
+        for _ in range(2):  # Chrome sometimes fails its first start on a fresh machine: one more try
+            try:
+                r = run(cmd + ["--yes", f"lighthouse@{LIGHTHOUSE_VERSION}", url, "--output=json", f"--output-path={out}", "--quiet",
+                               "--chrome-flags=--headless=new", "--only-categories=performance,accessibility,best-practices,seo"], timeout=900)
+            except (OSError, subprocess.SubprocessError) as e:
+                rep.tool_error("lighthouse", e)
+                return None
+            if r.returncode == 0 and out.exists():
+                break
+        else:
+            rep.tool_error("lighthouse", f"code {r.returncode} : {last_line(r.stderr or r.stdout)}")
+            return None
         try:
-            r = run(cmd + ["--yes", f"lighthouse@{LIGHTHOUSE_VERSION}", url, "--output=json", f"--output-path={out}", "--quiet",
-                           "--chrome-flags=--headless=new", "--only-categories=performance,accessibility,best-practices,seo"], timeout=900)
             data = json.loads(out.read_text(encoding="utf-8"))
-        except (OSError, ValueError, subprocess.SubprocessError) as e:
+        except (OSError, ValueError) as e:
             rep.tool_error("lighthouse", e)
-            return
-    if r.returncode:
-        rep.tool_error("lighthouse", last_line(r.stderr))
-        return
+            return None
     where = "un serveur GitHub Actions" if os.environ.get("GITHUB_ACTIONS") == "true" else "ce PC (pas une machine neutre)"
     rep.tools["lighthouse"] = f"{LIGHTHOUSE_VERSION}, mobile, mesuré depuis {where}"
     limits = {"performance": (96, "moyenne"), "accessibility": (90, "moyenne"), "best-practices": (90, "basse"), "seo": (90, "basse")}
