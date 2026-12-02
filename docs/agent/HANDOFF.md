@@ -20,7 +20,7 @@ Last update: 2026-12-02.
 - `v1.1.1` released 2026-12-02 (owner's OK « oui »): the Next.js false positive is fixed. The three mobile projects and `sites.yml` pin it, all green.
 - `v1.2.0` released 2026-12-02 (owner's OK « oui »). The three mobile projects and `sites.yml` pin it, all green.
 - `v1.3.0` released 2026-12-02 (owner's OK « oui ») = `3a42500`, CI green on all 7 jobs (run 46898667283). The three mobile projects pin it.
-- `agents-rules/.github/workflows/sites.yml` still pins `v1.2.0`: the council session was committing in `agents-rules` at the same time (a local commit not yet pushed, files being edited). The new pin is `web.yml@3a42500c4d3da1bbdb007852a0012f78591d3b71 # v1.3.0`, to be set once that work is pushed, so that the two are not mixed.
+- `agents-rules/.github/workflows/sites.yml` pins `v1.3.0` since 2026-12-02 (`7ea9148`, pushed after the council session's own commits; the two kept separate).
 - Next versions chosen by the council (D-008), one at a time:
   - O5, a watch on new versions of the pinned tools;
   - O6, `scan.yml` building its report through `kit.py`;
