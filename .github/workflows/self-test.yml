@@ -34,3 +34,43 @@ jobs:
           jq -e '[.results[].packages[] | select(.package.name == "lodash")] | length == 1' osv.json
           jq -e '[.results[] | select(.path == "selftest-fixture/app.py")] | length >= 1' semgrep.json
           if grep -q 'settings.py' report.md; then echo "::error::the location of a secret is written in a public report"; exit 1; fi
+
+  # kit.py, the owner's local command, on the three systems the owner uses: its own self-test, then a real scan of this
+  # repository with the pinned tools downloaded and SHA-256 checked for that system.
+  kit:
+    name: kit.py on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      PY: ${{ startsWith(matrix.os, 'windows') && 'python' || 'python3' }} # the runner context is not available here
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # gitleaks reads the whole history
+          persist-credentials: false
+      - name: Self-test (each check finds its fixture; only GET and HEAD are sent)
+        run: $PY kit.py --self-test
+      - name: Scan this repository; no secret value may appear in the output
+        run: |
+          set -euo pipefail
+          $PY kit.py scan . --json --fail-on never --out "$RUNNER_TEMP/r.md" > "$RUNNER_TEMP/r.json"
+          $PY - "$RUNNER_TEMP/r.json" "$RUNNER_TEMP/r.md" <<'PY'
+          import json, pathlib, re, sys
+          j = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          print(j["tools"], j["counts"])
+          assert not any(v.startswith("ERREUR") for v in j["tools"].values()), j["tools"]
+          ids = {f["id"] for f in j["findings"]}
+          assert any(i.startswith("secret.") for i in ids), ids
+          assert "dep.lodash" in ids, ids
+          values = re.findall(r"['\"]([^'\"]{12,})['\"]", pathlib.Path("selftest-fixture/settings.py").read_text(encoding="utf-8"))
+          out = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8") + pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+          assert values and not any(v in out for v in values), "a secret value reached the output"
+          print("OK: tools downloaded and checked, fixtures found, no secret value printed")
+          PY

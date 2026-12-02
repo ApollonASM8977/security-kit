@@ -20,3 +20,27 @@
 - **Decision**: `main` fast-forwarded to `stg`; annotated tag `v1.0.0` on `68a988d`, not on `main`'s head.
 - **Why**: every project pins `scan.yml@68a988d`, and `git diff 68a988d stg -- .github/` is empty: the workflow they run is exactly `v1.0.0`. Dependabot reads the version of a SHA pin from the tag on that commit, so it now sees them at `v1.0.0` and will propose later tags. Tagging `main`'s head instead would have meant 19 commits (and 19 scans) to change nothing.
 - **Rejected**: a GitHub Release page (not needed: Dependabot reads tags; can be added later).
+
+## D-006 — `kit.py`: one local command for code, live sites and mobile apps (2026-12-02, owner's request: improve the kit so that it can be run by hand or automatically, on any repository, website or mobile app)
+- **Council**: `dev` mode, experts Blue Team, Red Team, Qualité/test. Independent audit: À RENFORCER on 4 points (undated facts, an unknown listed as able to change the verdict, gitleaks `--redact` not stated, unsupported claims); all 4 corrected, no second audit. Gate G6 (fresh cross-reviewer): 9 real bugs found and fixed, see TEST_REPORT 2026-12-02.
+- **Decision**: one Python script, standard library only (`kit.py`: `scan`, `web`, `mobile`, `auto`). Tools are downloaded on demand with the same versions and SHA-256 as `scan.yml`. Reports are in French and written outside every repository by default. `self-test.yml` tests it on Ubuntu, Windows and macOS.
+- **Why**:
+  - the kit only ran in CI and had no live-site or mobile check;
+  - the owner's PC has Python and Node but no Docker (checked 2026-12-02);
+  - gitleaks and OSV-Scanner publish binaries for the three systems, with digests that agree with their checksum files, and Semgrep publishes a Windows wheel (GitHub API, release checksum files and PyPI, 2026-12-02).
+- **Rejected**:
+  - separate PowerShell and bash scripts: two copies to keep equal;
+  - Docker all-in-one tools (MobSF, ZAP, Trivy): no Docker on the owner's PC, and Trivy was compromised in March 2026;
+  - a published pip or npm package: not needed yet.
+- **Confidence**: 80 % (Haute) = 8 verified / 10 cited, no cap. Both supposed facts were then verified on 2026-12-02: Semgrep 1.187.0 runs natively on Windows, and Lighthouse 13.6.0 runs through Node without Docker.
+- **Remaining disagreement**: there are now two report builders, `kit.py` and the Python inside `scan.yml`. Minority view: move `scan.yml` onto `kit.py` first. Deferred to increment 2, so the workflow every project pins is not touched now.
+- **Increment 2** (needs the owner's OK):
+  - `scan.yml` runs `kit.py mobile`, with `kit.py` fetched at a pinned commit and its SHA-256 checked;
+  - a reusable `web.yml`;
+  - a weekly check of the live sites from the private `agents-rules`;
+  - tag `v1.1.0`.
+- **Stop conditions**:
+  - the self-test is red on one system;
+  - a web check sends anything other than GET or HEAD;
+  - a report is written inside a repository by default.
+- **Review on**: 2027-01-02. **Observed result**: (to fill in)

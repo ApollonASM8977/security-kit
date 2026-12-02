@@ -1,0 +1,9 @@
+// Self-test fixture: the release build is signed with the debug key and not minified, on purpose.
+apply plugin: "com.android.application"
+android {
+    buildTypes {
+        release {
+            signingConfig signingConfigs.debug
+        }
+    }
+}

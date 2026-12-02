@@ -4,14 +4,16 @@
 
 ## This project
 
-- **What it is**: the security checks shared by every repository of the owner: the reusable workflow `.github/workflows/scan.yml` (gitleaks, OSV-Scanner, Semgrep CE) and the local report script `security_report.py`. See `README.md`.
+- **What it is**: the security checks shared by every repository of the owner: the reusable workflow `.github/workflows/scan.yml` (gitleaks, OSV-Scanner, Semgrep CE), the owner's own command `kit.py` (the same scanners plus live-site and mobile checks, on Windows, macOS and Linux) and the local report script `security_report.py`. See `README.md`.
 - **Category**: Personnel; public repository (it must be public so that public repositories and the `Fiamc-ci` organisation can call the workflow): nothing private may be written in it, and no scan result of another project.
 - **Stack**: GitHub Actions YAML, Python 3 (standard library only) and the `gh` CLI.
-- **Test**: `python security_report.py --self-test`; on GitHub, `self-test.yml` runs on every push and must be green.
+- **Test**: `python kit.py --self-test` and `python security_report.py --self-test`; on GitHub, `self-test.yml` (workflow self-test, then `kit.py` on Ubuntu, Windows and macOS) runs on every push and must be green.
 - **Branches**: work and test on `stg`; `main` receives validated work, merged from `stg` on the owner's OK, then tagged (`vX.Y.Z`). A push deploys nothing, but every project calls the workflow by commit SHA: a change reaches a project only when its own caller is updated (Dependabot proposes it).
 - **Updating a tool**: new version + SHA-256 of the release asset (the GitHub API asset digest and the release checksums file must agree) or the Docker Hub image digest; never a moving tag. Record it in `docs/agent/RESOURCES.md`.
 - **Folder**: mini-PC `D:\My Project\Personnel\security-kit`; on another computer, `~/agents-rules/sync-all.cmd` clones it in the same place under that computer's root.
 - **Where we are**: `docs/agent/HANDOFF.md`.
 - **Rules learned on this project**:
   - Never print or keep a secret: gitleaks runs with `--redact`, its raw JSON is deleted before the artifact is uploaded, and the Dependabot/secret scanning API value of a secret is never written.
-  - A public repository's report holds counts only (the location of a secret, or the list of open flaws of a live site, would help an attacker).
+  - A public repository's report holds counts only (the location of a secret, or the list of open flaws of a live site, would help an attacker). `kit.py` writes its reports outside every repository by default for the same reason.
+  - `kit.py web` only sends GET and HEAD (the self-test proves it) and is run only on the owner's sites or authorised targets.
+  - A tool pinned in `kit.py` (`TOOLS`) and in `scan.yml` must have the same version: update both together.

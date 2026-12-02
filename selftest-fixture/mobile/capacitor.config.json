@@ -1,0 +1,7 @@
+{
+  "appId": "dev.securitykit.fixture",
+  "appName": "fixture",
+  "webDir": "dist",
+  "server": { "url": "http://192.168.1.10:5173" },
+  "android": { "webContentsDebuggingEnabled": true }
+}

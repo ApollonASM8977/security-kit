@@ -1,6 +1,24 @@
 # security-kit
 
-The security checks shared by all of the owner's repositories: one reusable GitHub Actions workflow and one local report script. Free tools only, pinned versions, read-only.
+The security checks shared by all of the owner's repositories: one reusable GitHub Actions workflow, one command to run the checks yourself (`kit.py`) and one local report script. Free tools only, pinned versions, read-only.
+
+## Run it yourself: `kit.py` (Windows, macOS, Linux)
+
+Python 3.9 or later, nothing to install: the scanners are downloaded on first use into `~/.security-kit/`, with the same versions as the workflow, and their SHA-256 is checked before anything runs.
+
+| Command | What it checks |
+|---|---|
+| `python kit.py` (or `python kit.py <folder> --url <site>`) | detects what the folder holds and runs everything that applies |
+| `python kit.py scan <folder>` | secrets in the whole git history (gitleaks, values redacted), vulnerable dependencies (OSV-Scanner), code (Semgrep, once installed) |
+| `python kit.py web <url> [<url> …]` | a live site: HTTPS redirect, HSTS, certificate expiry, security headers, cookies, exposed files (`.env`, `.git`…), robots.txt, sitemap, real 404, favicon and phone icon, viewport, language, images without `alt`, broken links (`--external` for other sites), Lighthouse with `--lighthouse` |
+| `python kit.py mobile <folder>` | Android (debuggable, backups, cleartext HTTP, trusted user certificates, exported components, deep links, sensitive permissions, release signed with the debug key, R8), iOS (App Transport Security), Capacitor, signing files committed by mistake, `flutter analyze` when Flutter is installed |
+| `python kit.py setup --semgrep` | installs Semgrep in its own virtual environment (`~/.security-kit/semgrep`) |
+| `python kit.py --self-test` | proves that every check still finds its fixture and that only GET and HEAD are sent |
+
+- **The report is in French**, printed and written to `~/.security-kit/reports/`, outside every project, so that the details of a public repository or of a live site are never committed by mistake. `--out <file>` writes it elsewhere, `--json` prints it for scripts.
+- **Exit code**: 0 nothing at or above `--fail-on` (default `haute`), 1 findings, 2 a tool failed. `--ignore <id>` (or `<prefix>*`) drops a finding proven harmless: say why where you run it.
+- **`web` only reads, and only the site you name**: GET and HEAD, one request at a time, at most 400 per site, no form is ever sent. Redirects, sitemap entries and links to another host are not followed (`--external` checks links to public sites only, never the local network). A sleeping free host (Render) is given two minutes to wake up. Run it on sites you own or are allowed to test.
+- Lighthouse runs from your computer, which is not a neutral machine: use it to compare, then confirm the score from CI or PageSpeed Insights.
 
 ## What the scan does (`.github/workflows/scan.yml`)
 
@@ -52,4 +70,4 @@ A real secret is revoked and rotated, never ignored. Only a finding proven harml
 
 ## Self-test
 
-`.github/workflows/self-test.yml` scans this repository, whose `selftest-fixture/` holds a fake secret, an old dependency and an unsafe call on purpose, and checks that all three are found and that the secret's location is not published.
+`.github/workflows/self-test.yml` scans this repository, whose `selftest-fixture/` holds a fake secret, an old dependency and an unsafe call on purpose, and checks that all three are found and that the secret's location is not published. Its `kit` job runs `kit.py --self-test` on Ubuntu, Windows and macOS (the mobile fixtures are in `selftest-fixture/mobile/`, the web checks run against a local test site), then a real `kit.py scan` of this repository, and checks that no secret value reaches the output.
