@@ -18,6 +18,7 @@ Exit code: 0 = nothing at or above --fail-on, 1 = findings, 2 = a tool failed.
 from __future__ import annotations
 
 import argparse
+import base64
 import dataclasses
 import datetime
 import hashlib
@@ -46,7 +47,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 HERE = pathlib.Path(__file__).resolve().parent
 HOME = pathlib.Path(os.environ.get("SECURITY_KIT_HOME") or pathlib.Path.home() / ".security-kit")
 UA = f"security-kit/{VERSION} (+https://github.com/ApollonASM8977/security-kit)"
@@ -100,18 +101,25 @@ class Finding:
 
 
 class Report:
-    def __init__(self, ignore=()):
+    def __init__(self, ignore=None):
         self.findings: list[Finding] = []
         self.passed: list[str] = []
         self.tools: dict[str, str] = {}
         self.errors: list[str] = []
         self.targets: list[str] = []
-        self.ignore = [i for i in ignore if i]
-        self.ignored = 0
+        # id (or prefix ending in *) -> reason; a finding proven harmless is dropped, never silently: the report lists it.
+        self.ignore: dict[str, str] = dict(ignore or {})
+        self.ignored: dict[str, int] = {}
+        self.checklists: list[tuple[str, list[tuple[str, str, str]]]] = []  # (title, [(point, état, détail)])
+        self.since: dict | None = None  # comparison with the previous report of the same target
+
+    def _rule(self, id_):
+        return next((i for i in self.ignore if id_ == i or (i.endswith("*") and id_.startswith(i[:-1]))), None)
 
     def add(self, area, id_, sev, title, where="", fix=""):
-        if any(id_ == i or id_.startswith(i.rstrip("*")) and i.endswith("*") for i in self.ignore):
-            self.ignored += 1
+        rule = self._rule(id_)
+        if rule:
+            self.ignored[rule] = self.ignored.get(rule, 0) + 1
             return
         self.findings.append(Finding(area, id_, sev, title, where, fix))
 
@@ -138,7 +146,10 @@ class Report:
 
     def to_json(self):
         return {"kit": VERSION, "date": now(), "targets": self.targets, "tools": self.tools, "counts": self.counts(),
-                "ignored": self.ignored, "findings": [dataclasses.asdict(f) for f in self.sorted()], "passed": self.passed}
+                "ignored": {k: {"reason": v, "count": self.ignored.get(k, 0)} for k, v in self.ignore.items()},
+                "findings": [dataclasses.asdict(f) for f in self.sorted()], "passed": self.passed,
+                "checklists": [{"title": t, "rows": [{"point": p, "state": s, "detail": d} for p, s, d in rows]} for t, rows in self.checklists],
+                "since_last": self.since}
 
     def sorted(self):
         return sorted(self.findings, key=lambda f: (LEVELS.index(f.sev), f.area, f.id, f.where))
@@ -149,15 +160,34 @@ class Report:
                f"Cible : {', '.join(f'`{t}`' for t in self.targets)} — le {now()} — security-kit {VERSION}.", "",
                "| Gravité | Nombre |", "|---|---|"] + [f"| {lvl} | {c[lvl]} |" for lvl in LEVELS]
         if self.ignored:
-            out.append(f"| ignorés (--ignore) | {self.ignored} |")
+            out.append(f"| ignorés (avec leur raison, voir plus bas) | {sum(self.ignored.values())} |")
+        if self.since:
+            s = self.since
+            out += ["", f"## Depuis le dernier rapport ({s['date']})", "",
+                    f"**{len(s['new'])} nouveau(x)**, **{len(s['fixed'])} corrigé(s)**."]
+            out += [f"- nouveau : {cell(x, 200)}" for x in s["new"][:15]] + [f"- corrigé : {cell(x, 200)}" for x in s["fixed"][:15]]
         out += ["", "## Outils", "", "| Outil | État |", "|---|---|"] + [f"| {k} | {v} |" for k, v in self.tools.items()]
+        for title, rows in self.checklists:
+            out += ["", f"## {title}", "", "| Point | État | Détail |", "|---|---|---|"]
+            out += [f"| {cell(p, 90)} | {s} | {cell(d, 220)} |" for p, s, d in rows]
         if self.findings:
             out += ["", "## Constats, du plus grave au moins grave", "", "| Gravité | Domaine | Contrôle | Où | Que faire |", "|---|---|---|---|---|"]
             out += [f"| {f.sev} | {f.area} | {cell(f.title)} (`{cell(f.id, 80)}`) | {cell(f.where) or '-'} | {cell(f.fix, 220) or '-'} |"
                     for f in self.sorted()]
+        if self.ignore:
+            out += ["", "## Ignorés (prouvés sans danger)", "", "| Contrôle | Raison | Constats écartés |", "|---|---|---|"]
+            out += [f"| `{cell(k, 80)}` | {cell(v, 200)} | {self.ignored.get(k, 0)} |" for k, v in self.ignore.items()]
         if self.passed:
-            out += ["", "## Contrôles réussis", ""] + [f"- {p}" for p in self.passed]
+            out += ["", "## Contrôles réussis", ""] + [f"- {cell(p, 300)}" for p in self.passed]
         return "\n".join(out) + "\n"
+
+
+def compare(previous, rep):
+    """New and fixed findings since the previous JSON report of the same target (key: control id and place)."""
+    key = lambda f: f"{f.get('id')} — {f.get('where')}"  # noqa: E731
+    before = {key(f) for f in previous.get("findings", []) if isinstance(f, dict)}
+    now_ = {key(dataclasses.asdict(f)) for f in rep.findings}
+    return {"date": previous.get("date", "?"), "new": sorted(now_ - before), "fixed": sorted(before - now_)}
 
 
 def now():
@@ -386,8 +416,8 @@ class Web:
     """Polite client: GET and HEAD only, one request at a time, a cap per site, and only the site being checked
     (plus public sites with --external): a redirect or a link can never send it to the LAN or to another host."""
 
-    def __init__(self, delay=0.15, cap=400):
-        self.delay, self.cap, self.count, self.hosts = delay, cap, 0, set()
+    def __init__(self, delay=0.15, cap=600, public_only=False):
+        self.delay, self.cap, self.count, self.hosts, self.public_only = delay, cap, 0, set(), public_only
 
     def scope(self, url):
         host = (urllib.parse.urlsplit(url).hostname or "").lower()
@@ -400,7 +430,7 @@ class Web:
         except ValueError:
             return False
 
-    def fetch(self, url, method="GET", limit=2_000_000, external=False):
+    def fetch(self, url, method="GET", limit=2_000_000, external=False, accept=None):
         if method not in ("GET", "HEAD"):
             raise ValueError("security-kit only sends GET and HEAD")
         u = urllib.parse.urlsplit(url)
@@ -408,6 +438,9 @@ class Web:
             raise ValueError(f"adresse refusée : {cell(url, 80)}")
         if not self.in_scope(url) and not (external and public_host(u.hostname)):
             raise ValueError(f"hors du site contrôlé : {u.hostname}")
+        # shortcut: checked before connecting, the connection resolves the name again; pin the address if this ever matters.
+        if self.public_only and not public_host(u.hostname):
+            raise ValueError(f"{u.hostname} ne pointe plus vers une adresse publique")
         if self.count >= self.cap:
             raise RuntimeError("plafond de requêtes atteint")
         self.count += 1
@@ -420,7 +453,7 @@ class Web:
             conn = http.client.HTTPConnection(u.hostname, port, timeout=20)
         try:
             conn.request(method, (u.path or "/") + (f"?{u.query}" if u.query else ""),
-                         headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"})
+                         headers={"User-Agent": UA, "Accept": accept or "text/html,application/xhtml+xml,*/*;q=0.8"})
             r = conn.getresponse()
             parts, size, deadline = [], 0, time.monotonic() + 60  # a server that trickles bytes cannot hold the run
             while method == "GET" and size < limit and time.monotonic() < deadline:
@@ -462,7 +495,9 @@ class Page(html.parser.HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.links, self.resources, self.icons, self.meta = [], [], [], {}
-        self.img_no_alt, self.lang, self.title = 0, None, False
+        self.scripts, self.images, self.anchors, self.hreflangs, self.inline_js = [], [], [], [], []
+        self.img_no_alt, self.lang, self.title, self.forms = 0, None, False, 0
+        self._in = None  # "a" or "script" while inside one
 
     def handle_starttag(self, tag, attrs):
         a = {k: (v or "") for k, v in attrs}
@@ -470,22 +505,46 @@ class Page(html.parser.HTMLParser):
             self.lang = a.get("lang")
         elif tag == "a" and a.get("href"):
             self.links.append(a["href"])
+            self.anchors.append([a["href"], ""])
+            self._in = "a"
         elif tag == "img":
             self.img_no_alt += "alt" not in a
             if a.get("src"):
                 self.resources.append(a["src"])
-        elif tag in ("script", "iframe", "source", "video", "audio", "embed") and a.get("src"):
+                self.images.append(a["src"])
+        elif tag == "script":
+            if a.get("src"):
+                self.resources.append(a["src"])
+                self.scripts.append(a["src"])
+            else:
+                self._in = "script"
+        elif tag in ("iframe", "source", "video", "audio", "embed") and a.get("src"):
             self.resources.append(a["src"])
         elif tag == "link" and a.get("href"):
             rel_ = a.get("rel", "").lower().split()
             if "icon" in rel_ or "apple-touch-icon" in rel_:
                 self.icons.append((rel_, a["href"]))
+            if "alternate" in rel_ and a.get("hreflang"):
+                self.hreflangs.append(a["hreflang"])
             if set(rel_) & {"stylesheet", "icon", "apple-touch-icon", "manifest", "preload"}:
                 self.resources.append(a["href"])
         elif tag == "meta" and a.get("name"):
             self.meta[a["name"].lower()] = a.get("content", "")
         elif tag == "title":
             self.title = True
+        elif tag == "form":
+            self.forms += 1
+
+    def handle_endtag(self, tag):
+        if tag in ("a", "script"):
+            self._in = None
+
+    def handle_data(self, data):
+        if self._in == "a" and self.anchors:
+            if len(self.anchors[-1][1]) < 300:
+                self.anchors[-1][1] += data[:300]
+        elif self._in == "script" and sum(map(len, self.inline_js)) < 2_000_000:
+            self.inline_js.append(data)
 
 
 def parse(resp):
@@ -567,6 +626,7 @@ def web(url, rep: Report, max_pages=20, external=False, lighthouse=False, client
     rep.targets.append(url)
     w = client or Web()
     w.scope(url)
+    start, ignored_before, errors_before = len(rep.findings), dict(rep.ignored), len(rep.errors)
     try:
         home = w.follow(url)
         waited = 0
@@ -605,11 +665,19 @@ def web(url, rep: Report, max_pages=20, external=False, lighthouse=False, client
         rep.add("web", "web.home-error", "haute", f"La page d'accueil répond {home.status}", home.url, "Corriger le serveur.")
         return
     header_checks(home.headers, https, rep, home.url)
+    site = {"home": home.url, "origin": f"{final.scheme}://{final.netloc}", "html": [], "inline_js": [], "js_text": [],
+            "scripts": set(), "images": set(), "anchors": [], "hreflangs": set(), "forms": 0, "spa": False, "lang": None,
+            "trackers": [], "cookieless": [], "consent": False, "captcha": False, "privacy": False, "terms": False}
     phase("fichiers exposés", exposed_files, w, home, rep)
     phase("robots, sitemap, 404, icônes", seo_checks, w, home, rep)
-    phase("liens", crawl, w, home, rep, max_pages, external)
+    phase("liens", crawl, w, home, rep, max_pages, external, site)
+    phase("JavaScript", js_checks, w, site, rep)
+    phase("images", image_checks, w, site, rep)
+    compliance_checks(site, rep)
     if lighthouse:
         run_lighthouse(home.url, rep)
+    ignored_now = [k for k, n in rep.ignored.items() if n > ignored_before.get(k, 0)]
+    checklist1(site, rep.findings[start:], ignored_now, lighthouse, rep, rep.errors[errors_before:])
 
 
 def http_redirect(w, final, rep):
@@ -709,12 +777,18 @@ def seo_checks(w, home, rep):
     else:
         rep.add("web", "web.sitemap", "basse", "sitemap.xml absent ou invalide", sm.url, "Publier un sitemap.xml et le citer dans robots.txt.")
     # 404: an address that cannot exist must answer 404.
-    r = w.fetch(urllib.parse.urljoin(base, f"/security-kit-404-{int(time.time())}"))
+    r = w.fetch(urllib.parse.urljoin(base, "/security-kit-404-test"))  # the same address each run: reports stay comparable
     if r.status == 404:
         rep.ok("Une page inexistante répond 404")
     elif r.status == 200:
         rep.add("web", "web.soft-404", "moyenne", "Une page inexistante répond 200 au lieu de 404", r.url,
                 "Renvoyer un vrai statut 404 avec une page 404 personnalisée (dans chaque langue).")
+    st = w.fetch(urllib.parse.urljoin(base, "/.well-known/security.txt"), limit=20000)
+    if st.status == 200 and not st.is_html() and re.search(rb"(?im)^contact:", st.body):
+        rep.ok("security.txt présent")
+    else:
+        rep.add("web", "web.security-txt", "info", "Pas de /.well-known/security.txt : un chercheur ne sait pas où signaler une faille", base,
+                "Publier un security.txt (Contact et Expires au minimum, RFC 9116).")
     # Icons, viewport, language, title.
     icons = [h for rel_, h in page.icons if "icon" in rel_]
     if not icons and w.status(urllib.parse.urljoin(base, "/favicon.ico")) not in (200, None):
@@ -732,7 +806,7 @@ def seo_checks(w, home, rep):
         rep.add("web", "web.description", "info", "Pas de meta description", base, "Ajouter une description courte pour les moteurs de recherche.")
 
 
-def crawl(w, home, rep, max_pages, external):
+def crawl(w, home, rep, max_pages, external, site):
     seen_pages, queue, checked, skipped, pages = {home.url}, [home], {}, 0, 0
     https = home.url.startswith("https://")
     while queue:
@@ -740,6 +814,24 @@ def crawl(w, home, rep, max_pages, external):
         pages += 1
         p = parse(resp)
         where = resp.url
+        # What the later steps read: the site's own scripts and images, forms, languages, the home page's links.
+        if resp is home:
+            site["anchors"], site["lang"] = p.anchors, p.lang
+            site["spa"] = len(p.anchors) < 3 and bool(p.scripts)  # a page built by JavaScript: its links are not in the HTML
+        if len(site["html"]) < 5:
+            site["html"].append(resp.text()[:500_000])
+        if sum(map(len, site["inline_js"])) < 4_000_000:
+            site["inline_js"].extend(p.inline_js)
+        site["forms"] += p.forms
+        site["hreflangs"].update(p.hreflangs)
+        for kind, items in (("scripts", p.scripts), ("images", p.images)):
+            for x in items:
+                try:
+                    u = urllib.parse.urldefrag(urllib.parse.urljoin(resp.url, x))[0]
+                except ValueError:
+                    continue
+                if w.in_scope(u) and urllib.parse.urlsplit(u).scheme in ("http", "https"):
+                    site[kind].add(u)
         if p.img_no_alt:
             rep.add("web", "web.img-alt", "basse", f"{p.img_no_alt} image(s) sans attribut alt", where,
                     "Ajouter un `alt` qui décrit l'image (`alt=\"\"` si elle est décorative).")
@@ -770,6 +862,10 @@ def crawl(w, home, rep, max_pages, external):
                     queue.append(r)
     broken = [(t, s, wh, internal) for t, (s, wh, internal) in checked.items()
               if (not isinstance(s, int) or s >= 400) and (internal or s not in (401, 403, 429))]
+    if broken:  # a host that restarts or wakes up fails for a moment: only a link that fails twice is broken
+        time.sleep(3 if w.delay else 0)
+        broken = [(t, s, wh, internal) for t, s, wh, internal in broken if (s2 := w.status(t, external=not internal)) is None
+                  or not isinstance(s2, int) or (s2 >= 400 and (internal or s2 not in (401, 403, 429)))]
     for t, s, wh, internal in broken[:25]:
         rep.add("web", "web.broken-link" if internal else "web.broken-external", "moyenne" if internal else "basse",
                 f"Lien ou ressource cassé ({s})", f"{t} (sur {wh})", "Corriger ou retirer le lien.")
@@ -780,6 +876,218 @@ def crawl(w, home, rep, max_pages, external):
                 "Relancer avec moins de pages (--max-pages) ou vérifier ces liens à part.")
     if not broken:
         rep.ok(f"Liens : aucun lien cassé ({len(checked)} adresse(s) sur {pages} page(s){', liens externes compris' if external else ''})")
+
+
+# Secrets that must never reach a browser (checklist 2, point 1). Values are never printed: only their first characters.
+# Each pattern starts where a token cannot continue (no \b: it also matches after "-") and has an upper bound, so a
+# crafted script cannot make the search slow; each one also needs the real token's shape, not a library's constant.
+_START = rb"(?<![A-Za-z0-9_-])"
+FRONT_SECRETS = [
+    ("aws", "critique", "clé d'accès AWS", _START + rb"(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])"),
+    ("stripe", "critique", "clé secrète Stripe", _START + rb"[rs]k_live_[0-9A-Za-z]{20,200}"),
+    ("private-key", "critique", "clé privée",
+     rb"-{5}BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-{5}(?:\\[rn]|\s){1,8}[A-Za-z0-9+/]{60}"),
+    ("github", "critique", "jeton GitHub", _START + rb"(?:gh[pousr]_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{60,255})"),
+    ("slack", "critique", "jeton Slack", _START + rb"xox[abposr]-[0-9]{6,20}-[0-9A-Za-z-]{10,200}"),
+    ("anthropic", "critique", "clé Anthropic", _START + rb"sk-ant-[a-z0-9]{2,10}-[A-Za-z0-9_-]{40,200}"),
+    ("openai", "critique", "clé OpenAI", _START + rb"(?:sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,200}|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20})"),
+    ("supabase-secret", "critique", "clé secrète Supabase", _START + rb"sb_secret_[A-Za-z0-9_-]{20,200}"),
+    ("sendgrid", "critique", "clé SendGrid", _START + rb"SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"),
+    ("google", "basse", "clé Google API (normale dans un navigateur si elle est restreinte)", _START + rb"AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])"),
+]
+JWT = re.compile(_START + rb"eyJ[A-Za-z0-9_-]{10,2000}\.eyJ[A-Za-z0-9_-]{10,4000}\.[A-Za-z0-9_-]{10,1000}")
+TRACKERS = {"Google Analytics / Tag Manager": r"googletagmanager\.com|google-analytics\.com|\bgtag\(", "Meta Pixel": r"connect\.facebook\.net|\bfbq\(",
+            "Hotjar": r"static\.hotjar\.com", "Microsoft Clarity": r"clarity\.ms", "PostHog": r"posthog", "Mixpanel": r"mixpanel",
+            "Amplitude": r"cdn\.amplitude\.com|api2?\.amplitude\.com", "TikTok Pixel": r"analytics\.tiktok\.com",
+            "LinkedIn Insight": r"snap\.licdn\.com", "Google Ads": r"doubleclick\.net|googleadservices\.com", "Vidéo YouTube": r"youtube\.com/embed"}
+MEASUREMENT = {"Google Analytics / Tag Manager", "Hotjar", "Microsoft Clarity", "PostHog", "Mixpanel", "Amplitude"}  # trackers that also measure the audience
+COOKIELESS = {"Plausible": r"plausible\.io", "Umami": r"umami\.(?:is|js)|data-website-id", "Vercel Analytics": r"/_vercel/insights|va\.vercel-scripts\.com",
+              "Cloudflare Web Analytics": r"static\.cloudflareinsights\.com", "GoatCounter": r"goatcounter", "Simple Analytics": r"simpleanalytics",
+              "Matomo": r"matomo|piwik", "Fathom": r"usefathom"}
+CONSENT = (r"tarteaucitron|axeptio|didomi|onetrust|cookielaw|optanon|cookiebot|cookieyes|klaro|cookie[-_ ]?consent|iubenda|complianz|usercentrics"
+           r"|quantcast|cookie[-_]?banner|gtag\(\s*['\"]consent['\"]")
+CAPTCHA = r"hcaptcha|recaptcha|turnstile|friendlycaptcha|altcha"
+PRIVACY = r"confidentialit|privacy|donn[ée]es[- ]personnelles|\brgpd\b|\bgdpr\b|datenschutz"
+TERMS = r"\bcg[uv]\b|conditions|terms|mentions[- ]l[ée]gales|\blegal\b|imprint|impressum"
+
+
+def redact(value):
+    return value[:4] + "…" + f" ({len(value)} caractères)"
+
+
+def front_secrets(blob, where, seen, rep):
+    for name, sev, label, rx in FRONT_SECRETS:
+        for m in re.finditer(rx, blob):
+            v = m.group(0).decode("ascii", "replace")
+            if v in seen:
+                continue
+            seen.add(v)
+            google = name == "google"
+            rep.add("web", f"web.js-secret.{name}", sev, f"{label} dans le code envoyé au navigateur ({redact(v)})", where,
+                    "Vérifier dans Google Cloud qu'elle est limitée à votre domaine et à ses API ; sinon la restreindre."
+                    if google else "La révoquer tout de suite, puis la garder derrière une route serveur : rien de secret dans NEXT_PUBLIC_*, VITE_*…")
+    for m in JWT.finditer(blob):
+        v = m.group(0).decode("ascii", "replace")
+        try:
+            part = v.split(".")[1]
+            claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        except (ValueError, IndexError, RecursionError):  # not a JWT, or a payload built to break the decoder
+            continue
+        if isinstance(claims, dict) and claims.get("role") == "service_role" and v not in seen:
+            seen.add(v)
+            rep.add("web", "web.js-secret.supabase-service-role", "critique",
+                    f"clé service_role Supabase dans le code envoyé au navigateur ({redact(v)}) : elle donne tous les droits sur la base", where,
+                    "La changer tout de suite dans Supabase, et n'utiliser côté navigateur que la clé anon avec RLS activé.")
+
+
+def js_checks(w, site, rep):
+    """Reads the site's own JavaScript (inline and files): secrets, trackers, public source maps."""
+    seen, maps, read = set(), [], 0
+    for js in site["inline_js"]:
+        front_secrets(js.encode("utf-8", "replace"), f"script intégré à {site['home']}", seen, rep)
+    todo = sorted(site["scripts"])[:15]
+    for url in todo:
+        if w.count >= w.cap:
+            break
+        try:  # one script that fails must not stop the others
+            r = w.fetch(url, limit=5_000_000)
+            if r.status != 200:
+                continue
+            read += 1
+            front_secrets(r.body, url, seen, rep)
+            site["js_text"].append((r.body[-50_000:] + b"\n" + r.body[:200_000]).decode("utf-8", "replace").lower())
+            m = re.search(r"sourceMappingURL=([^\s'\"*]+)", r.body[-2000:].decode("utf-8", "replace"))
+            candidate = urllib.parse.urljoin(url, m.group(1)) if m and not m.group(1).startswith("data:") else (url + ".map" if read <= 3 else None)
+            if candidate and w.in_scope(candidate) and w.count < w.cap:
+                sm = w.fetch(candidate, limit=4096)
+                head = sm.body.lstrip()
+                if sm.status == 200 and head.startswith(b"{") and (b'"sources"' in head or b'"mappings"' in head):
+                    maps.append(candidate)
+        except NET_ERRORS:
+            continue
+    site["scripts_read"], site["scripts_total"] = read, len(todo)
+    if maps:
+        rep.add("web", "web.source-map", "basse", f"{len(maps)} source map(s) publique(s) : le code source du site se lit en clair",
+                "; ".join(maps[:3]), "Ne pas publier les fichiers .map en production (ex. `productionBrowserSourceMaps: false`, `build.sourcemap: false`).")
+
+
+def image_checks(w, site, rep):
+    heavy, formats, checked = [], {}, 0
+    for url in sorted(site["images"])[:30]:
+        if w.count >= w.cap:
+            break
+        try:
+            r = w.fetch(url, "HEAD", accept="image/avif,image/webp,image/*,*/*;q=0.8")
+            if r.status >= 400:  # an image server that refuses HEAD
+                r = w.fetch(url, limit=1, accept="image/avif,image/webp,image/*,*/*;q=0.8")
+        except NET_ERRORS:
+            continue
+        if r.status != 200:
+            continue
+        checked += 1
+        ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        formats[ctype] = formats.get(ctype, 0) + 1
+        size = int(r.headers.get("Content-Length") or 0) if (r.headers.get("Content-Length") or "").isdigit() else 0
+        if size > 500_000:
+            heavy.append(f"{url} ({size // 1000} Ko)")
+    site["images_checked"] = checked
+    if heavy:
+        rep.add("web", "web.image-heavy", "basse", f"{len(heavy)} image(s) de plus de 500 Ko", "; ".join(heavy[:5]),
+                "Les réduire aux dimensions affichées et les convertir en WebP ou AVIF.")
+    old = formats.get("image/jpeg", 0) + formats.get("image/png", 0)
+    if old >= 3 and not (formats.get("image/webp") or formats.get("image/avif")):
+        rep.add("web", "web.image-format", "info", f"{old} image(s) en JPEG ou PNG, aucune en WebP ou AVIF", site["home"],
+                "WebP ou AVIF sont 25 à 50 % plus légers à qualité égale.")
+
+
+def compliance_checks(site, rep):
+    """Privacy policy, terms, cookie consent, audience measurement, anti-spam: what the HTML and JavaScript show."""
+    blob = "\n".join(site["html"] + site["inline_js"] + site["js_text"]).lower()
+    found = lambda table: [k for k, rx in table.items() if re.search(rx, blob)]  # noqa: E731
+    site["trackers"], site["cookieless"] = found(TRACKERS), found(COOKIELESS)
+    site["consent"] = bool(re.search(CONSENT, blob))
+    site["captcha"] = bool(re.search(CAPTCHA, blob))
+    anchors = " ".join(f"{h} {t}" for h, t in site["anchors"]).lower()
+    site["privacy"] = bool(re.search(PRIVACY, anchors))
+    site["terms"] = bool(re.search(TERMS, anchors))
+    note = " (la page est construite en JavaScript : le lien peut exister sans être visible ici)" if site["spa"] else ""
+    if not site["privacy"]:
+        rep.add("web", "web.privacy-link", "basse", "Pas de lien vers une politique de confidentialité sur l'accueil" + note, site["home"],
+                "Publier la politique (données, finalités, cookies, durée, droits, contact) et la lier en pied de page.")
+    if not site["terms"]:
+        rep.add("web", "web.terms-link", "basse", "Pas de lien vers les mentions légales ou les CGU sur l'accueil" + note, site["home"],
+                "Publier mentions légales et CGU (CGV s'il y a des paiements) et les lier en pied de page.")
+    real = [t for t in site["trackers"] if t != "Vidéo YouTube" or not re.search(r"youtube-nocookie", blob)]
+    if real and not site["consent"]:
+        rep.add("web", "web.cookie-consent", "moyenne", f"Traceurs chargés sans outil de consentement reconnu : {', '.join(real)}", site["home"],
+                "Ajouter un bandeau de consentement (refuser aussi simple qu'accepter) ou passer à une mesure sans cookie.")
+    site["measurement"] = site["cookieless"] + [t for t in site["trackers"] if t in MEASUREMENT]
+    if not site["measurement"]:
+        rep.add("web", "web.analytics", "basse", "Aucun outil de mesure d'audience détecté", site["home"],
+                "Installer une mesure sans cookie (Plausible, Umami, Vercel Analytics…) : pas de bandeau nécessaire.")
+
+
+def checklist1(site, findings, ignored, lighthouse, rep, errors=()):
+    """Checklist 1 of the owner's rules, point by point, from what this run saw. A step that did not run is never 'OK'."""
+    OK, BAD, ASK, NA = "✅ OK", "⚠️ À corriger", "❔ À vérifier", "➖ Non mesuré"
+
+    def state(bad, ok_detail, bad_detail):
+        hit = sorted(i for i in ids if any(i == b or (b.endswith("*") and i.startswith(b[:-1])) for b in bad))
+        skipped = sorted(i for i in ignored if any(i == b or (b.endswith("*") and i.startswith(b[:-1])) for b in bad))
+        if hit:
+            return BAD, f"{bad_detail} ({', '.join(hit)})"
+        return OK, ok_detail + (f" ; écarté avec raison : {', '.join(skipped)}" if skipped else "")
+
+    ids = {f.id for f in findings}
+    critical_js = any(f.id.startswith("web.js-secret.") and f.sev == "critique" for f in findings)
+    lh_ran = lighthouse and str(rep.tools.get("lighthouse", "")).startswith(LIGHTHOUSE_VERSION)
+    failed = lambda step: f"web ({step})" in errors  # noqa: E731
+    js_partial = failed("JavaScript") or site.get("scripts_read", 0) < site.get("scripts_total", 0)
+    rows = [
+        ("1. Politique de confidentialité",) + (state(["web.privacy-link"], "lien trouvé sur l'accueil", "aucun lien sur l'accueil")
+                                                 if not site["spa"] or site["privacy"] else (ASK, "page construite en JavaScript : vérifier le pied de page à l'œil")),
+        ("2. CGU, mentions légales",) + (state(["web.terms-link"], "lien trouvé sur l'accueil", "aucun lien sur l'accueil")
+                                         if not site["spa"] or site["terms"] else (ASK, "page construite en JavaScript : vérifier le pied de page à l'œil")),
+        ("3. Aucune clé secrète envoyée au navigateur", BAD if critical_js else ASK if js_partial else OK,
+         "clé secrète trouvée, voir les constats" if critical_js
+         else f"JavaScript lu en partie seulement ({site.get('scripts_read', 0)} fichier(s) sur {site.get('scripts_total', 0)})" if js_partial
+         else f"{site.get('scripts_read', 0)} fichier(s) JavaScript et les scripts intégrés lus"),
+        ("4. HTTPS forcé et HSTS",) + state(["web.no-https", "web.http-open", "web.hsts", "web.hsts-short", "web.tls-invalid", "web.tls-expiry"],
+                                           "redirection et HSTS en place", "à corriger"),
+        ("5. Bandeau cookies si traceurs",) + state(["web.cookie-consent"],
+                                                    "outil de consentement détecté : vérifier que refuser est aussi simple qu'accepter" if site["trackers"] and site["consent"]
+                                                    else "aucun traceur détecté", "traceurs sans consentement"),
+        ("6. Favicon et icônes",) + state(["web.favicon", "web.touch-icon"], "favicon et icône téléphone présents", "icône manquante"),
+        ("7. sitemap.xml et robots.txt",) + state(["web.sitemap", "web.robots", "web.sitemap-broken", "web.robots-blocks-all"], "présents et cohérents", "à revoir"),
+        ("8. Texte alternatif des images",) + (state(["web.img-alt"], "toutes les images ont un alt", "images sans alt") if site["images"] or not site["spa"]
+                                               else (ASK, "aucune image dans le HTML (page construite en JavaScript) : voir Lighthouse")),
+        ("9. Images légères et au bon format",) + (state(["web.image-heavy", "web.image-format"], f"{site.get('images_checked', 0)} image(s) vérifiée(s) (chargement différé non vérifié)", "à optimiser")
+                                                   if site.get("images_checked") else (ASK, "aucune image vue dans le HTML : voir Lighthouse")),
+        ("10. Lighthouse mobile ≥ 96",) + ((NA, "Lighthouse n'a pas tourné (--lighthouse, Node.js et Chrome)") if not lh_ran
+                                          else state(["web.lighthouse-performance"], "score atteint", "score insuffisant")),
+        ("11. Contraste WCAG AA",) + ((NA, "Lighthouse n'a pas tourné (--lighthouse, Node.js et Chrome)") if not lh_ran
+                                     else state(["web.contrast", "web.lighthouse-accessibility"], "aucun défaut signalé par Lighthouse", "défauts signalés")),
+        ("12. Adapté au mobile",) + state(["web.viewport"], "viewport présent (défilement horizontal de 360 à 412 px non vérifié)", "pas de viewport"),
+        ("13. Page 404 personnalisée",) + state(["web.soft-404"], "une adresse inexistante répond 404", "répond 200"),
+        ("14. Aucun lien cassé",) + ((ASK, "contrôle des liens incomplet (plafond de requêtes)") if "web.links-not-checked" in ids and not
+                                     {"web.broken-link", "web.sitemap-broken"} & ids else
+                                     state(["web.broken-link", "web.sitemap-broken"], "aucun lien interne cassé" + (" (liens du HTML seulement : page construite en JavaScript)" if site["spa"] else ""), "liens cassés")),
+        ("15. Formulaires validés (navigateur et serveur)", ASK if site["forms"] else OK,
+         f"{site['forms']} formulaire(s) : la validation serveur se teste à la main (le kit n'envoie rien)" if site["forms"] else "aucun formulaire vu"),
+        ("16. Anti-spam des formulaires", (OK if site["captcha"] else ASK) if site["forms"] else OK,
+         ("captcha détecté" if site["captcha"] else "aucun captcha vu : vérifier le champ piège et la limite de débit") if site["forms"] else "aucun formulaire vu"),
+        ("17. Mesure d'audience",) + state(["web.analytics"], ", ".join(site.get("measurement", [])) or "détectée", "aucune détectée"),
+        ("18. Un seul appel à l'action principal par page", ASK, "à juger à l'œil"),
+        ("19. Toutes les langues", ASK if site["hreflangs"] else NA,
+         f"langues annoncées : {', '.join(sorted(site['hreflangs']))} ; vérifier chaque page dans chaque langue" if site["hreflangs"]
+         else f"une seule langue annoncée ({site.get('lang') or 'inconnue'})"),
+    ]
+    # A step that stopped (firewall, timeout…) leaves its points unmeasured, never "OK".
+    steps = {"6.": "robots, sitemap, 404, icônes", "7.": "robots, sitemap, 404, icônes", "13.": "robots, sitemap, 404, icônes",
+             "8.": "liens", "14.": "liens", "9.": "images", "3.": "JavaScript"}
+    rows = [(p, s, d) if not (s == OK and any(p.startswith(k) and failed(v) for k, v in steps.items()))
+            else (p, NA, f"l'étape « {next(v for k, v in steps.items() if p.startswith(k))} » s'est arrêtée : relancer") for p, s, d in rows]
+    rep.checklists.append((cell(f"Checklist 1 — {site['origin']}", 120), rows))
 
 
 def run_lighthouse(url, rep):
@@ -836,7 +1144,7 @@ def walk(root):
 
 
 def safe_xml(path):
-    data = path.read_bytes()
+    data = read_small(path)
     if b"<!ENTITY" in data or b"<!DOCTYPE" in data or b"\x00" in data:  # never needed in Android XML (XXE, entity bombs, UTF-16)
         raise ValueError("DOCTYPE ou ENTITY refusé")
     return ET.fromstring(data)
@@ -954,7 +1262,10 @@ def block(text, name):
 
 def gradle(path, root, rep):
     where = rel(path, root)
-    text = path.read_text(encoding="utf-8", errors="replace")
+    try:
+        text = read_small(path).decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return
     text = re.sub(r"(?m)^\s*//.*$", "", text)  # a commented-out line is not configuration (URLs keep their //)
     types = block(text, r"buildTypes")
     rel_block = block(types, r"(?:getByName\(\s*\"release\"\s*\)|release)") if types else None
@@ -975,8 +1286,7 @@ def gradle(path, root, rep):
 def ios_plist(path, root, rep):
     where = rel(path, root)
     try:
-        with open(path, "rb") as f:
-            data = plistlib.load(f)  # plistlib refuses entity declarations
+        data = plistlib.loads(read_small(path))  # plistlib refuses entity declarations
     except Exception:  # noqa: BLE001
         return
     ats = data.get("NSAppTransportSecurity") if isinstance(data, dict) else None
@@ -994,7 +1304,10 @@ def ios_plist(path, root, rep):
 
 def capacitor(path, root, rep):
     where = rel(path, root)
-    text = path.read_text(encoding="utf-8", errors="replace")
+    try:
+        text = read_small(path).decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)  # commented-out configuration is not configuration
     text = re.sub(r"(?m)^\s*//.*$", "", text)
     if path.suffix == ".json":
@@ -1093,6 +1406,10 @@ def self_test():
 
     # 2. A local site: every check runs against it; the server records every method it receives.
     methods = []
+    # Fake secrets, assembled at run time so that no scanner finds them in this file.
+    fake_aws = "AKIA" + "SELFTEST" + "0" * 8
+    b64 = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")  # noqa: E731
+    fake_jwt = ".".join([b64({"alg": "HS256", "typ": "JWT"}), b64({"iss": "supabase", "role": "service_role"}), "selftest" * 3])
 
     class Site(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -1121,10 +1438,22 @@ def self_test():
 
         def do_GET(self):
             port = self.server.server_address[1]
+            if self.path == "/big.jpg":  # 600 kB: an image too heavy for a web page
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", "600000")
+                self.end_headers()
+                if self.command == "GET":
+                    self.wfile.write(b"0" * 600000)
+                return
             pages = {
-                "/": "<html><head><title>t</title><link rel='icon' href='/favicon.ico'></head><body><a href='/ok'>ok</a>"
-                     "<a href='/missing'>x</a><a href='http://[x'>malformed</a><a href='/away'>away</a>"
+                "/": "<html><head><title>t</title><link rel='icon' href='/favicon.ico'><script src='/app.js'></script>"
+                     f"<script>gtag('config', 'G-SELFTEST'); var supabase = '{fake_jwt}';</script></head><body><a href='/ok'>ok</a>"
+                     "<a href='/missing'>x</a><a href='http://[x'>malformed</a><a href='/away'>away</a><a href='/mentions-legales'>Mentions légales</a>"
+                     "<form action='/contact'><input name='email'></form><img src='/big.jpg' alt='big'>"
                      "<img src='/favicon.ico'><img src='/_next/image?url=%2Flogo.png&w=64&q=75' alt='logo'></body></html>",
+                "/app.js": f"const key = '{fake_aws}';\n//# sourceMappingURL=app.js.map\n",
+                "/app.js.map": '{"version": 3, "sources": ["src/app.ts"]}',
                 "/ok": "<html lang='fr'><body>ok</body></html>",
                 "/favicon.ico": "icon",
                 "/robots.txt": "User-agent: *\nAllow: /\n\nUser-agent: GPTBot\nDisallow: /\nSitemap: /sitemap.xml\n",
@@ -1139,7 +1468,8 @@ def self_test():
             elif self.path in ("/missing", "/gone"):
                 self.send(404, "not found")
             elif self.path in pages:
-                ctype = "text/plain" if self.path in ("/robots.txt", "/.env", "/favicon.ico") else "application/xml" if self.path.endswith(".xml") else "text/html"
+                ctype = ("text/plain" if self.path in ("/robots.txt", "/.env", "/favicon.ico") else "application/xml" if self.path.endswith(".xml")
+                         else "application/javascript" if ".js" in self.path else "text/html")
                 self.send(200, pages[self.path], ctype)
             else:
                 self.send(200, pages["/"])  # answers every address: a soft 404
@@ -1164,6 +1494,15 @@ def self_test():
     check(not any("/missing" in f.where and f.sev != "moyenne" for f in r.findings), "local site: a broken internal link is 'moyenne'")
     check(not any("169.254" in f.where for f in r.findings), "local site: a sitemap entry on another host is never requested")
     check(not any("_next/image" in f.where for f in r.findings), "local site: an image that refuses HEAD but serves GET is not broken")
+    for i in ("web.js-secret.aws", "web.js-secret.supabase-service-role", "web.source-map", "web.cookie-consent", "web.privacy-link",
+              "web.image-heavy", "web.security-txt"):
+        check(i in r.ids(), f"local site: {i}")
+    check("web.terms-link" not in r.ids() and "web.analytics" not in r.ids(), "local site: the legal notice link and Google Analytics are seen")
+    text = r.markdown() + json.dumps(r.to_json())
+    check(fake_aws not in text and fake_jwt not in text, "local site: a secret found in JavaScript is never printed")
+    rows = {p.split(".")[0]: s for p, s, _ in (r.checklists[0][1] if r.checklists else [])}
+    check(len(rows) == 19 and rows["3"].startswith("⚠️") and rows["10"].startswith("➖") and rows["15"].startswith("❔") and rows["13"].startswith("⚠️"),
+          f"local site: checklist 1 has its 19 points with the right states ({rows.get('3')}, {rows.get('10')}, {rows.get('15')})")
     check("web.redirect-offsite" in away.ids() and not away.errors, "a redirect to another host stops the check, nothing is sent there")
     w = Web(delay=0)
     w.scope(site)
@@ -1208,13 +1547,54 @@ def self_test():
         check(not r.findings, "commented-out Capacitor settings and an unusual Info.plist give no finding and no crash")
 
     # 4. --ignore, exit codes, report.
-    r = Report(ignore=["web.csp", "mobile.*"])
+    r = Report(ignore={"web.csp": "self-test reason", "mobile.*": "self-test reason"})
     r.add("web", "web.csp", "moyenne", "x")
     r.add("mobile", "mobile.debuggable", "haute", "x")
     r.add("web", "web.hsts", "basse", "x")
-    check(r.ids() == {"web.hsts"} and r.ignored == 2, "--ignore drops exact ids and prefixes ending in *")
+    check(r.ids() == {"web.hsts"} and sum(r.ignored.values()) == 2 and "self-test reason" in r.markdown(),
+          "ignored findings: exact ids and prefixes ending in *, listed with their reason")
+    prev = {"date": "2026-01-01 00:00", "findings": [{"id": "web.hsts", "where": ""}, {"id": "web.csp", "where": "x"}]}
+    r.since = compare(prev, r)
+    check(r.since["new"] == [] and r.since["fixed"] == ["web.csp — x"] and "1 corrigé(s)" in r.markdown(), "comparison with the previous report")
+    with tempfile.TemporaryDirectory() as tmp:
+        d = pathlib.Path(tmp)
+        # Written with a BOM, as PowerShell 5.1 does.
+        (d / CONFIG).write_bytes(b"\xef\xbb\xbf" + json.dumps({"urls": ["http://192.168.1.10/"], "ignore": {"mobile.debuggable": "fixture app",
+                                                                                                     "web.js-secret.google": "key restricted to the site"}}).encode())
+        rc = Report()
+        cfg = load_config(d, rc)
+        check(rc.ignore == {"mobile.debuggable": "fixture app", "web.js-secret.google": "key restricted to the site"} and not rc.errors,
+              "settings file: ignores with their reason, even with a BOM")
+        check(config_urls(cfg, rc) == [] and "web.config-url-refused" in rc.ids(), "settings file: a local-network address is never checked")
+        for bad in ({"ignore": {"web.csp": " "}}, {"ignore": {"*": "everything"}}, {"ignore": {"secret.generic-api-key": "x"}},
+                    {"ignore": {"web.*": "x"}}, {"ignore": {"web.js-secret.aws": "x"}}, {"lighthouse": True}):
+            (d / CONFIG).write_text(json.dumps(bad), encoding="utf-8")
+            rc = Report()
+            load_config(d, rc)
+            check(rc.errors == ["réglages"] and not rc.ignore, f"settings file refused: {json.dumps(bad)}")
     check(r.exit_code("haute") == 0 and r.exit_code("basse") == 1, "exit code follows --fail-on")
     check("| basse | 1 |" in r.markdown() and json.dumps(r.to_json()), "report renders in Markdown and JSON")
+    # 5. Secret patterns: library constants are not secrets, and a crafted script cannot make the search slow.
+    r = Report()
+    begin = "-" * 5 + "BEGIN RSA PRIVATE KEY" + "-" * 5
+    front_secrets((f"var h = '{begin}\\n' + body; var s = 'xoxo-hugs-and-kisses-to-everyone';"
+                   " var x = 'the-sk-" + "a" * 60 + "';").encode(), "lib.js", set(), r)
+    check(not r.findings, f"no secret found in library constants ({sorted(r.ids())})")
+    t0 = time.monotonic()
+    front_secrets(b"-eyJ" * 250_000 + b"x" * 1000 + b"-sk-ant-" * 100_000, "crafted.js", set(), r)
+    check(time.monotonic() - t0 < 5, f"a crafted 1.8 MB script is searched quickly ({time.monotonic() - t0:.1f} s)")
+    # 6. Checklist 1 never says OK for a step that did not run, and the antivirus note does not fail point 4.
+    site = {"home": "https://x.test/", "origin": "https://x.test", "html": [], "inline_js": [], "js_text": [], "scripts": {"https://x.test/a.js"},
+            "images": set(), "anchors": [], "hreflangs": set(), "forms": 0, "spa": False, "lang": "fr", "trackers": [], "cookieless": [],
+            "consent": False, "captcha": False, "privacy": True, "terms": True, "measurement": ["Plausible"], "scripts_read": 0, "scripts_total": 1}
+    r = Report()
+    r.tools["lighthouse"] = "non lancé : Node.js introuvable"
+    note = Finding("web", "web.tls-intercepted", "info", "antivirus")
+    checklist1(site, [note], [], True, r, ["web (images)"])
+    rows = {p.split(".")[0]: s for p, s, _ in r.checklists[0][1]}
+    check(rows["4"].startswith("✅") and rows["10"].startswith("➖") and rows["3"].startswith("❔") and rows["9"].startswith("❔"),
+          f"checklist 1: antivirus note, Lighthouse not run, JavaScript not read ({rows['4']}, {rows['10']}, {rows['3']}, {rows['9']})")
+    check(compare({"findings": [{"id": "x"}, "junk"]}, Report())["fixed"] == ["x — None"], "comparison tolerates an incomplete history file")
     print(f"\n{'OK' if not fails else 'ÉCHEC'} : {len(fails)} échec(s).")
     return 1 if fails else 0
 
@@ -1224,9 +1604,88 @@ def self_test():
 COMMANDS = ("auto", "scan", "web", "mobile", "setup")
 
 
-def default_out(targets):
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", targets[0] if targets else "rapport").strip("-")[-60:]
+CONFIG = ".security-kit.json"
+SECRET_IDS = ("secret.", "web.js-secret.")
+
+
+def read_small(path, limit=5_000_000):
+    """A file of the scanned project, refused if it is a link (a link to /dev/zero would hang the run) or too big."""
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
+        raise ValueError(f"fichier refusé (lien, pas un fichier ou plus de {limit // 1_000_000} Mo) : {path.name}")
+    return path.read_bytes()
+
+
+def touches_secrets(rule):
+    """True when an ignore rule could hide a secret. A real secret is revoked, never ignored; only a Google key restricted
+    to its site and API may be accepted in a browser, with its reason."""
+    if rule == "web.js-secret.google":
+        return False
+    prefix = rule[:-1] if rule.endswith("*") else rule
+    return any(s.startswith(prefix) or prefix.startswith(s) for s in SECRET_IDS)
+
+
+def load_config(root, rep):
+    """The project's own settings: its live sites and the findings proven harmless, each with its reason.
+    {"urls": ["https://example.org"], "ignore": {"web.robots-blocks-all": "demo site, not to be indexed"}}"""
+    p = root / CONFIG
+    if not p.exists() and not p.is_symlink():
+        return {}
+    try:
+        cfg = json.loads(read_small(p, 100_000).decode("utf-8-sig"))  # utf-8-sig: PowerShell 5.1 writes a BOM
+        if not isinstance(cfg, dict):
+            raise ValueError("le fichier doit contenir un objet JSON")
+        unknown = set(cfg) - {"urls", "ignore"}
+        if unknown:
+            raise ValueError(f"clé inconnue : {', '.join(sorted(unknown))} (attendu : urls, ignore)")
+        ign, urls = cfg.get("ignore", {}), cfg.get("urls", [])
+        if not isinstance(ign, dict) or not all(isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip() for k, v in ign.items()):
+            raise ValueError("`ignore` associe chaque contrôle à sa raison, un texte non vide")
+        hidden = [k for k in ign if touches_secrets(k)]
+        if hidden:
+            raise ValueError(f"un secret ne s'écarte pas, il se révoque : {', '.join(hidden)}")
+        if not isinstance(urls, list) or not all(isinstance(u, str) for u in urls):
+            raise ValueError("`urls` est une liste d'adresses")
+    except (OSError, ValueError) as e:
+        rep.tool_error("réglages", f"{CONFIG} invalide : {cell(e, 200)}")
+        return {}
+    rep.ignore.update(ign)
+    rep.tools["réglages"] = f"{CONFIG} : {len(urls)} site(s), {len(ign)} contrôle(s) écarté(s) avec leur raison"
+    return cfg
+
+
+def config_urls(cfg, rep):
+    """A settings file is part of the repository: it may only point the kit at public sites, never at the local network."""
+    keep = []
+    for u in cfg.get("urls", []):
+        try:
+            host = urllib.parse.urlsplit(u).hostname if u.startswith(("http://", "https://")) else None
+        except ValueError:
+            host = None
+        if host and public_host(host):
+            keep.append(u)
+        else:
+            rep.add("web", "web.config-url-refused", "info", f"Adresse de {CONFIG} non contrôlée (pas une adresse publique) : {cell(u, 80)}", CONFIG,
+                    "Pour un site local, passer l'adresse avec --url.")
+    return keep
+
+
+def default_out(targets, cmd="auto"):
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", f"{cmd}-{targets[0] if targets else 'rapport'}").strip("-")[-60:]
     return HOME / "reports" / f"{slug}-{datetime.datetime.now():%Y%m%d-%H%M%S}.md"
+
+
+def previous_report(out):
+    """The latest earlier JSON report of the same command and target, in the default report folder."""
+    if out.parent != HOME / "reports":
+        return None
+    slug = out.stem[:-16]  # without -YYYYmmdd-HHMMSS; the slug only holds [A-Za-z0-9._-], safe in a glob
+    earlier = sorted(p for p in out.parent.glob(f"{slug}-*.json") if p.stem[:-16] == slug and p.stem < out.stem)
+    try:
+        data = json.loads(earlier[-1].read_text(encoding="utf-8")) if earlier else None
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
 
 
 def main(argv=None):
@@ -1235,6 +1694,9 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if "--self-test" in argv:
         return self_test()
+    if argv[:1] == ["--version"]:
+        print(f"security-kit {VERSION}")
+        return 0
     if not argv or (argv[0] not in COMMANDS and argv[0] not in ("-h", "--help")):
         argv.insert(0, "auto")
     common = argparse.ArgumentParser(add_help=False)
@@ -1259,25 +1721,36 @@ def main(argv=None):
     if args.cmd == "setup":
         setup(args.semgrep)
         return 0
-    rep = Report(args.ignore)
+    rep = Report({i: "--ignore (ligne de commande)" for i in args.ignore})
     out = pathlib.Path(args.out).resolve() if args.out else None
     root = pathlib.Path(getattr(args, "path", ".")).resolve()
     HOME.mkdir(parents=True, exist_ok=True)
     os.chdir(HOME)  # Windows runs a program found in the current folder before PATH: never from the scanned project
+    urls, lighthouse, from_config = list(getattr(args, "urls", None) or getattr(args, "url", None) or []), args.lighthouse, []
     if args.cmd in ("auto", "scan", "mobile"):
         if not root.is_dir():
             ap.error(f"dossier introuvable : {root}")
         rep.targets.append(str(root))
+        cfg = load_config(root, rep)
+        if args.cmd == "auto":
+            from_config = [u for u in config_urls(cfg, rep) if u not in urls]
         if args.cmd in ("auto", "scan"):
             scan(root, rep)
         if args.cmd == "mobile" or (args.cmd == "auto" and is_mobile(root)):
             mobile(root, rep)
-    for url in getattr(args, "urls", None) or getattr(args, "url", None) or []:
-        web(url, rep, args.max_pages, args.external, args.lighthouse)
+    for url in urls:
+        web(url, rep, args.max_pages, args.external, lighthouse)
+    for url in from_config:  # from a file of the repository: every request re-checks that the address is still public
+        web(url, rep, args.max_pages, args.external, lighthouse, client=Web(public_only=True))
+    out = out or default_out(rep.targets, args.cmd)
+    previous = previous_report(out)
+    if previous:
+        rep.since = compare(previous, rep)
     md = rep.markdown()
-    out = out or default_out(rep.targets)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(md, encoding="utf-8")
+    if not args.out:  # history for the next comparison, in the default folder only (--out is the caller's own place)
+        out.with_suffix(".json").write_text(json.dumps(rep.to_json(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if args.json:
         print(json.dumps(rep.to_json(), indent=2, ensure_ascii=False))
     else:

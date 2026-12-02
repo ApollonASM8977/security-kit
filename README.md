@@ -2,6 +2,8 @@
 
 The security checks shared by all of the owner's repositories: one reusable GitHub Actions workflow, one command to run the checks yourself (`kit.py`) and one local report script. Free tools only, pinned versions, read-only.
 
+**Guide in French for the owner: [`docs/GUIDE-fr.md`](docs/GUIDE-fr.md).**
+
 ## Run it yourself: `kit.py` (Windows, macOS, Linux)
 
 Python 3.9 or later, nothing to install: the scanners are downloaded on first use into `~/.security-kit/`, with the same versions as the workflow, and their SHA-256 is checked before anything runs.
@@ -10,12 +12,13 @@ Python 3.9 or later, nothing to install: the scanners are downloaded on first us
 |---|---|
 | `python kit.py` (or `python kit.py <folder> --url <site>`) | detects what the folder holds and runs everything that applies |
 | `python kit.py scan <folder>` | secrets in the whole git history (gitleaks, values redacted), vulnerable dependencies (OSV-Scanner), code (Semgrep, once installed) |
-| `python kit.py web <url> [<url> …]` | a live site: HTTPS redirect, HSTS, certificate expiry, security headers, cookies, exposed files (`.env`, `.git`…), robots.txt, sitemap, real 404, favicon and phone icon, viewport, language, images without `alt`, broken links (`--external` for other sites), Lighthouse with `--lighthouse` |
+| `python kit.py web <url> [<url> …]` | a live site: HTTPS redirect, HSTS, certificate expiry, security headers, cookies, exposed files (`.env`, `.git`…), **secrets in the site's JavaScript** (AWS, Stripe, GitHub, Slack, OpenAI, Anthropic, SendGrid, private keys, Supabase `service_role`; Google keys flagged for restriction), public source maps, robots.txt, sitemap, real 404, security.txt, favicon and phone icon, viewport, language, images without `alt`, heavy or old-format images, broken links (checked twice; `--external` for other sites), privacy and legal notice links, trackers without a consent tool, audience measurement, Lighthouse with `--lighthouse`; then a **Checklist 1** table of the owner's 19 "website ready to ship" points (OK, to fix, to check by hand, not measured) |
 | `python kit.py mobile <folder>` | Android (debuggable, backups, cleartext HTTP, trusted user certificates, exported components, deep links, sensitive permissions, release signed with the debug key, R8), iOS (App Transport Security), Capacitor, signing files committed by mistake, `flutter analyze` when Flutter is installed |
 | `python kit.py setup --semgrep` | installs Semgrep in its own virtual environment (`~/.security-kit/semgrep`) |
 | `python kit.py --self-test` | proves that every check still finds its fixture and that only GET and HEAD are sent |
 
-- **The report is in French**, printed and written to `~/.security-kit/reports/`, outside every project, so that the details of a public repository or of a live site are never committed by mistake. `--out <file>` writes it elsewhere, `--json` prints it for scripts.
+- **The report is in French**, printed and written to `~/.security-kit/reports/`, outside every project, so that the details of a public repository or of a live site are never committed by mistake. `--out <file>` writes it elsewhere, `--json` prints it for scripts. In the default folder a JSON copy is kept, and the next report of the same target says what is new and what was fixed.
+- **Project settings, `.security-kit.json`** at the root of a project (committed, nothing secret in it): `urls` (its live sites, public addresses only, checked by `python kit.py <folder>`), `ignore` (a finding id, or a prefix ending in `*`, mapped to the reason it is harmless: the reason is required and the report lists every ignored finding). A rule that could hide a secret is refused (a secret is revoked, never ignored), except `web.js-secret.google` for a key restricted to its site. The file comes from the repository, so its sites are re-checked as public addresses at every request, and it cannot start Lighthouse (pass `--lighthouse` yourself).
 - **Exit code**: 0 nothing at or above `--fail-on` (default `haute`), 1 findings, 2 a tool failed. `--ignore <id>` (or `<prefix>*`) drops a finding proven harmless: say why where you run it.
 - **`web` only reads, and only the site you name**: GET and HEAD, one request at a time, at most 400 per site, no form is ever sent. Redirects, sitemap entries and links to another host are not followed (`--external` checks links to public sites only, never the local network). A sleeping free host (Render) is given two minutes to wake up. Run it on sites you own or are allowed to test.
 - Lighthouse runs from your computer, which is not a neutral machine: use it to compare, then confirm the score from CI or PageSpeed Insights.
